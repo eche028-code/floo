@@ -70,6 +70,24 @@ internal static partial class Doctor
         var address = TailscaleAddress.FindLocal();
         Report(address is not null, "Connected", address?.ToString() ?? "no Tailscale address on this PC. Start Tailscale and sign in.");
 
+        var service = TailscaleService.Read();
+        Report(
+            service switch
+            {
+                TailscaleServiceState.Running => true,
+                TailscaleServiceState.Disabled => false,
+                _ => null,
+            },
+            "Service",
+            service switch
+            {
+                TailscaleServiceState.Running => "running. If it stops, Floo's service starts it again after a minute.",
+                TailscaleServiceState.Stopped => "stopped. Floo's service starts it again once it has been stopped for a minute.",
+                TailscaleServiceState.Changing => "starting or stopping.",
+                TailscaleServiceState.Disabled => "disabled in Services, so it never starts and Floo leaves it alone. Set it to Automatic.",
+                _ => "not installed.",
+            });
+
         var tailscale = FindTailscale();
         if (tailscale is null)
         {

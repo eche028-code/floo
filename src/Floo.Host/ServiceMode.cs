@@ -10,7 +10,7 @@ using Floo.Core.Security;
 namespace Floo.Host;
 
 /// <summary>
-/// The Windows service. It starts with Windows, before anyone signs in, and does two things.
+/// The Windows service. It starts with Windows, before anyone signs in, and does these things.
 ///
 /// 1. It keeps an "agent" running inside the session that owns the physical screen. Services
 ///    live in an isolated session with no screen, so the agent, a second copy of this program
@@ -21,6 +21,8 @@ namespace Floo.Host;
 /// 3. It installs updates when asked (see <see cref="UpdateServer"/>).
 /// 4. It keeps the admin panel's settings: who may connect, and where this PC may connect to
 ///    (see <see cref="AccessServer"/>).
+/// 5. It starts Tailscale's service again if that stays stopped, since nothing can reach this
+///    PC without it (see <see cref="TailscaleService"/>).
 /// </summary>
 internal sealed partial class HostService : ServiceBase
 {
@@ -35,6 +37,7 @@ internal sealed partial class HostService : ServiceBase
     private Task _answering = Task.CompletedTask;
     private Task _updating = Task.CompletedTask;
     private Task _access = Task.CompletedTask;
+    private Task _tailscale = Task.CompletedTask;
     private readonly UpdateServer _updates;
     private readonly AccessServer _accessDesk;
 
@@ -57,6 +60,7 @@ internal sealed partial class HostService : ServiceBase
         _answering = Task.Run(AnswerAgentAsync);
         _updating = Task.Run(() => _updates.RunAsync(_stop.Token));
         _access = Task.Run(() => _accessDesk.RunAsync(_stop.Token));
+        _tailscale = Task.Run(() => new TailscaleService(_log).RunAsync(_stop.Token));
     }
 
     protected override void OnStop() => Shutdown("service stopping");
@@ -75,7 +79,7 @@ internal sealed partial class HostService : ServiceBase
         _stop.Cancel();
         try
         {
-            Task.WaitAll([_supervising, _answering, _updating, _access], TimeSpan.FromSeconds(8));
+            Task.WaitAll([_supervising, _answering, _updating, _access, _tailscale], TimeSpan.FromSeconds(8));
         }
         catch (AggregateException)
         {

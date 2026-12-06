@@ -101,6 +101,13 @@ connect to. See "The admin panel" below.
 to "Run unattended", that this PC's Tailscale key will not expire, and that the PC never
 sleeps on mains power. Without the first there is no route to the PC until someone signs in.
 
+Floo's service also keeps Tailscale's service running. Tailscale restarts itself after a
+crash, but not after a clean stop, a start that failed at boot, or once its own restart
+attempts run out. If Tailscale's service stays stopped for a minute, Floo's service starts it
+again, and logs that it did. It leaves it alone while a Windows installer runs (Tailscale's
+updates use one) and when its service is set to Disabled. To keep Tailscale stopped on
+purpose, set its service to Disabled in Services.
+
 ### While connected
 
 - Click the viewer window to send it your keyboard; click any other window to get it back.
