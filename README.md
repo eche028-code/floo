@@ -14,55 +14,47 @@ connect to any other, one at a time.
 
 | Phase | What it delivers | State |
 |---|---|---|
-| 0 Groundwork | Encrypted connection, ping | Built; two-PC test pending |
-| 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
-| 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
-| 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
-| Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Built; never connected from the window to another PC yet |
-| Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Built and covered by tests over loopback; not yet tried between two PCs, not released |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.5.0 released and installed on one PC, whose service fetches and checks releases; no PC has updated with the button yet (that needs a 0.5.1) |
+| 0 Groundwork | Encrypted connection | Works between a Windows 10 and a Windows 11 PC, both ways |
+| 1 See and control | Live screen, keyboard and mouse | Works between two PCs, both ways; tuning pending |
+| 2 Clipboard | Text and pictures, both directions | Works between two PCs: copy on one, paste on the other |
+| 3 Always on | Installer, Windows service, login screen, survives restart | Running as a service that another PC connects to; upgrading in place works; restart, login screen and uninstalling pending |
+| Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
+| Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.1 built and installed by hand on one PC, not yet published; GitHub has only 0.5.0, so no PC has updated with the button yet |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
+
+The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
+and drops the `floo-viewer` command-line program.
 
 Still open:
 
-- **Phase 3 is installed on one PC but unproven where it matters.** `FlooInstall.exe --quiet`
-  has been run on one PC, with no viewer address, so its firewall rule admits the whole
-  Tailscale range. Confirmed there, partly with `floo-host doctor`: the "Floo Host"
-  service runs as SYSTEM, starts with Windows and is set to restart itself if it fails; it
-  started the agent in the signed-in session, and the agent listens on the Tailscale address;
-  Floo is listed under Installed apps with an Uninstall button; the three Start Menu entries,
-  the firewall rule and the Ctrl+Alt+Del policy are in place. Still unproven: a viewer
-  connecting to the service from another PC, capture of the login screen,
-  lock screen and UAC prompts, Ctrl+Alt+Del, coming back after a restart (that PC has not
-  restarted since), upgrading in place, and uninstalling.
-- **The address book has not yet connected to a real PC.** Its windows have been drawn and
-  checked with made-up PCs, it starts and closes cleanly, and it reads the real Tailscale
-  device list. The rules underneath it (a second viewer turned away, taking over, one
-  session per PC) are covered by loopback tests. A connection made from the window itself is
-  untried.
-- **Updating is untried on a real PC.** The pieces are tested on their own: the signature and
-  download checks, a PC asking another to update over a real loopback connection, and the
-  file swap, including its roll-back. A whole update (GitHub, service, installer, window
-  reopening) can first be tried when a second release exists, since 0.5 has nothing newer to
-  update to.
-- **Floo 0.5.0 connects only between Windows 11 PCs.** It insisted on TLS 1.3, which Windows
-  10 does not have, so on Windows 10 every connection failed. The code after 0.5.0 also
-  accepts TLS 1.2, and all its tests pass on a Windows 10 PC; it is not released yet. Until a
-  PC on 0.5.0 is updated, a Windows 10 PC cannot connect to it or ask it to update, so update
-  that PC from its own Floo window.
-- **Pairing is gone, and Floo 0.5.0 and older still need it.** A PC with the new Floo admits
-  your Windows PCs on Tailscale as its admin panel allows; an older Floo still admits only
-  PCs paired with it. So a PC with the new Floo cannot connect to one still on 0.5.0 or older,
-  nor ask it to update: update that PC from its own Floo window, or run the new
-  `FlooInstall.exe` on it. The other way round works: an older Floo that was paired with a
-  PC can still connect to it once that PC has the new Floo, if its admin panel allows.
-- **The Tailscale check runs as SYSTEM, and has not yet admitted a real second PC.** The
-  host asks this PC's Tailscale program who is at a connection's address. Its log says at
-  start whether that works (`floo-host logs`); a connection from another PC is untried.
+- **0.6.1 is not published.** It is built from `44e6116`, passes all 207 tests on a Windows 10
+  PC, and is installed on that PC. 0.6.0 was never published, so GitHub still offers only
+  0.5.0. Publishing needs the PC that holds the release key, with the GitHub CLI (`gh`)
+  signed in there; see "Releasing". Until then no PC is offered an update.
+- **Updating with the button is untried on a real PC.** Running `FlooInstall.exe --update` by
+  hand upgraded a PC in place from an earlier build to 0.6.1: it stopped the service, swapped
+  the files, kept the firewall rule, the Ctrl+Alt+Del setting and the access settings, and
+  started the service again. The pieces of the button's way are tested on their own: the
+  signature and download checks, a PC asking another to update over a real loopback
+  connection, and the file swap, including its roll-back. The whole of it (GitHub, service,
+  installer, window reopening) can first be tried once 0.6.1 is published.
+- **Phase 3 is proven only in part.** On the PC where it was first installed, confirmed partly
+  with `floo-host doctor`: the "Floo Host" service runs as SYSTEM, starts with Windows and
+  restarts itself if it fails; it starts the agent in the signed-in session, and the agent
+  listens on the Tailscale address; another PC connects to it; Floo is listed under Installed
+  apps with an Uninstall button; the Start Menu entries, the firewall rule and the
+  Ctrl+Alt+Del policy are in place. Still unproven: capture of the login screen, lock screen
+  and UAC prompts, Ctrl+Alt+Del, coming back after a restart, and uninstalling.
+- **A PC on 0.5.0 cannot reach or be reached from a newer one.** 0.5.0 insisted on TLS 1.3,
+  which Windows 10 does not have, and it admits only PCs paired with it, while pairing is gone
+  from 0.6 on. So a newer Floo cannot connect to a PC on 0.5.0, nor ask it to update. Update
+  that PC from its own Floo window once 0.6.1 is published, or run the new `FlooInstall.exe`
+  on it now. A Windows 11 PC on 0.5.0 that was paired with a Windows 11 PC can still connect
+  to it once that PC has the new Floo, if its admin panel allows.
 - **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs the newest
   `FlooInstall.exe` run on it once by hand (it upgrades in place, keeping its key). From
   then on the Update button does it.
-- The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
 - In view-only mode the remote pointer is not drawn.
@@ -83,7 +75,7 @@ explains what it will do, asks which PC may connect, and waits for a yes. It:
    or from the whole Tailscale range (100.64.0.0/10) if you gave none.
 4. Sets the Windows policy that lets a service press Ctrl+Alt+Del.
 5. Lists Floo under **Settings > Apps > Installed apps**, with an Uninstall button.
-6. Adds three Start Menu entries.
+6. Adds two Start Menu entries.
 7. Starts the service.
 
 Running a newer `FlooInstall.exe` over an older install upgrades it in place.
