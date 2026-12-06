@@ -11,16 +11,21 @@ another one. The PCs talk directly to each other over Tailscale.
 | 0 Groundwork | Pairing, encrypted connection, ping | Built; two-PC test pending |
 | 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
-| 3 Always on | Installer, Windows service, login screen, survives restart | Built; never installed or run as a service |
+| 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
 Still open:
 
-- **Phase 3 is untested where it matters.** The installer has been built, and a test copy
-  that asks for no administrator rights has been checked: its questions, its unpacking, and
-  that the unpacked programs run. The real install has never been run, so the service, the
-  SYSTEM agent it starts, the Installed apps entry, the Start Menu entries, uninstalling,
-  login-screen and UAC capture, and Ctrl+Alt+Del are all unproven.
+- **Phase 3 is installed on one PC but unproven where it matters.** `FlooInstall.exe --quiet`
+  has been run on one PC, with no viewer address, so its firewall rule admits the whole
+  Tailscale range. Confirmed there, partly with `floo-host doctor`: the "Floo Host"
+  service runs as SYSTEM, starts with Windows and is set to restart itself if it fails; it
+  started the agent in the signed-in session, and the agent listens on the Tailscale address;
+  Floo is listed under Installed apps with an Uninstall button; the three Start Menu entries,
+  the firewall rule and the Ctrl+Alt+Del policy are in place. Still unproven: a viewer
+  connecting to the service (none has been paired with it), capture of the login screen,
+  lock screen and UAC prompts, Ctrl+Alt+Del, coming back after a restart (that PC has not
+  restarted since), upgrading in place, and uninstalling.
 - The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
