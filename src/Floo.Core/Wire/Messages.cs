@@ -23,12 +23,28 @@ public enum HelloMode : byte
     Pair = 2,
 }
 
+/// <summary>What a session wants with the host's screen. The host shares its screen with one viewer at a time.</summary>
+public enum ScreenClaim : byte
+{
+    /// <summary>Not the screen: pings and pairing. Never turned away for being busy.</summary>
+    None = 0,
+
+    /// <summary>The screen, if nobody else is using it.</summary>
+    Ask = 1,
+
+    /// <summary>The screen, even if another viewer is using it. That viewer is disconnected.</summary>
+    TakeOver = 2,
+}
+
 public enum HelloStatus : byte
 {
     Ok = 0,
     VersionMismatch = 1,
     NotPaired = 2,
     PairingClosed = 3,
+
+    /// <summary>Another viewer is using the screen. The acknowledgement's detail names it.</summary>
+    Busy = 4,
 }
 
 public enum PairStatus : byte
@@ -39,11 +55,12 @@ public enum PairStatus : byte
 }
 
 /// <summary>First message on every connection, viewer to host. The version always comes first.</summary>
-public sealed record Hello(ushort ProtocolVersion, HelloMode Mode, string DeviceName, string AppVersion)
+public sealed record Hello(ushort ProtocolVersion, HelloMode Mode, string DeviceName, string AppVersion, ScreenClaim Claim = ScreenClaim.None)
 {
     public byte[] Encode() => new WireWriter()
         .WriteUInt16(ProtocolVersion)
         .WriteByte((byte)Mode)
+        .WriteByte((byte)Claim)
         .WriteString(DeviceName)
         .WriteString(AppVersion)
         .ToArray();
@@ -61,20 +78,28 @@ public sealed record Hello(ushort ProtocolVersion, HelloMode Mode, string Device
             throw new ProtocolException($"Unknown hello mode {mode}.");
         }
 
+        var claim = reader.ReadByte();
+        if (claim > (byte)ScreenClaim.TakeOver || (mode == (byte)HelloMode.Pair && claim != (byte)ScreenClaim.None))
+        {
+            throw new ProtocolException($"Unknown screen claim {claim}.");
+        }
+
         var name = DeviceNames.Clean(reader.ReadString(4 * Protocol.MaxDeviceNameLength));
         var appVersion = reader.ReadString(64);
         reader.End();
-        return new Hello(version, (HelloMode)mode, name, appVersion);
+        return new Hello(version, (HelloMode)mode, name, appVersion, (ScreenClaim)claim);
     }
 }
 
 /// <summary>The host's reply to <see cref="Hello"/>.</summary>
-public sealed record HelloAck(ushort ProtocolVersion, HelloStatus Status, string DeviceName)
+/// <param name="Detail">For <see cref="HelloStatus.Busy"/>, the name of the viewer using the screen. Otherwise empty.</param>
+public sealed record HelloAck(ushort ProtocolVersion, HelloStatus Status, string DeviceName, string Detail = "")
 {
     public byte[] Encode() => new WireWriter()
         .WriteUInt16(ProtocolVersion)
         .WriteByte((byte)Status)
         .WriteString(DeviceName)
+        .WriteString(Detail)
         .ToArray();
 
     public static HelloAck Decode(ReadOnlySpan<byte> payload)
@@ -88,14 +113,16 @@ public sealed record HelloAck(ushort ProtocolVersion, HelloStatus Status, string
         }
 
         var status = reader.ReadByte();
-        if (status > (byte)HelloStatus.PairingClosed)
+        if (status > (byte)HelloStatus.Busy)
         {
             throw new ProtocolException($"Unknown hello status {status}.");
         }
 
         var name = DeviceNames.Clean(reader.ReadString(4 * Protocol.MaxDeviceNameLength));
+        var detailText = reader.ReadString(4 * Protocol.MaxDeviceNameLength);
+        var detail = detailText.Length == 0 ? string.Empty : DeviceNames.Clean(detailText);
         reader.End();
-        return new HelloAck(version, (HelloStatus)status, name);
+        return new HelloAck(version, (HelloStatus)status, name, detail);
     }
 }
 

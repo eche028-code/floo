@@ -6,10 +6,10 @@ using Floo.Media;
 using Floo.Media.Codec;
 using SharpGen.Runtime;
 
-namespace Floo.Viewer;
+namespace Floo.Remote;
 
 /// <summary>Running totals for the video stream. Read with <see cref="Take"/>, which also resets them.</summary>
-internal sealed class VideoStats
+public sealed class VideoStats
 {
     private readonly Lock _gate = new();
     private Totals _totals;
@@ -45,7 +45,7 @@ internal sealed class VideoStats
 /// ready to draw. The network loop only queues; a dedicated thread decodes, so a slow
 /// picture never stalls pings or input.
 /// </summary>
-internal sealed unsafe class VideoReceiver : IViewerEvents, IDisposable
+public sealed unsafe class VideoReceiver : IViewerEvents, IDisposable
 {
     private readonly BlockingCollection<Item> _queue = new(new ConcurrentQueue<Item>());
     private readonly Thread _thread;

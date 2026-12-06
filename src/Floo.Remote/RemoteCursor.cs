@@ -2,14 +2,14 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Floo.Core.Wire;
 
-namespace Floo.Viewer;
+namespace Floo.Remote;
 
 /// <summary>
 /// A Windows mouse pointer built from the picture the host sent, so the pointer over the
 /// viewer window looks the way it does on the remote PC: I-beam over text, arrows on a
 /// window edge, and so on.
 /// </summary>
-internal sealed partial class RemoteCursor : IDisposable
+public sealed partial class RemoteCursor : IDisposable
 {
     private nint _handle;
 

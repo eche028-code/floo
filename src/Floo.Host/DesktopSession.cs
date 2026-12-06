@@ -21,8 +21,9 @@ internal sealed record SessionPolicy(
 
 /// <summary>
 /// One viewer's use of this PC's desktop: streams the screen to it and applies its input.
-/// Only one viewer has the desktop at a time. A newer connection takes over from an older
-/// one, which suits a single owner who forgot to disconnect somewhere else.
+/// Only one viewer has the desktop at a time. The listener sees to that: it turns a second
+/// viewer away unless that viewer asks to take over. The hand-over below is a second line
+/// of defence for the moment two sessions overlap during a take-over.
 /// </summary>
 internal sealed partial class DesktopSession(HostSessionContext context, SessionPolicy policy) : IHostSession
 {

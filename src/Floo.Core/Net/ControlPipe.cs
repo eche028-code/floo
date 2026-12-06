@@ -3,7 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 
-namespace Floo.Host;
+namespace Floo.Core.Net;
 
 /// <summary>
 /// Local channels between the pieces of the host on one PC. They are Windows named pipes,
@@ -18,7 +18,7 @@ namespace Floo.Host;
 ///
 /// Messages are single lines of text with fields separated by tabs.
 /// </summary>
-internal static class ControlPipe
+public static class ControlPipe
 {
     public const string Agent = "floo-host-control";
     public const string Service = "floo-service-control";
@@ -96,10 +96,10 @@ internal static class ControlPipe
 }
 
 /// <summary>What a command-line tool gets back from a running host.</summary>
-internal sealed record ControlReply(bool Ok, string[] Fields, List<string> Lines);
+public sealed record ControlReply(bool Ok, string[] Fields, List<string> Lines);
 
 /// <summary>The command-line side of the control pipe.</summary>
-internal static class ControlClient
+public static class ControlClient
 {
     /// <summary>True when a host on this PC is serving the control pipe (whether or not we may use it).</summary>
     public static bool HostIsRunning(out bool accessDenied)

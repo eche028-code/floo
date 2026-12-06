@@ -18,6 +18,9 @@ public enum ConnectFailure
     NotPaired,
     PairingClosed,
     WrongCode,
+
+    /// <summary>Another viewer is using the host's screen. See <see cref="ConnectException.InUseBy"/>.</summary>
+    Busy,
 }
 
 /// <summary>A connection attempt failed for a reason worth telling the person about.</summary>
@@ -25,6 +28,9 @@ public sealed class ConnectException(ConnectFailure reason, string message, Exce
     : Exception(message, inner)
 {
     public ConnectFailure Reason { get; } = reason;
+
+    /// <summary>For <see cref="ConnectFailure.Busy"/>: the name of the PC using the host's screen.</summary>
+    public string? InUseBy { get; init; }
 }
 
 /// <summary>The viewer's side of pairing and connecting.</summary>
@@ -67,7 +73,7 @@ public static class ViewerClient
             await using (link.Stream.ConfigureAwait(false))
             {
                 var connection = new FrameConnection(link.Stream);
-                var ack = await HelloAsync(connection, HelloMode.Pair, deviceName, ct).ConfigureAwait(false);
+                var ack = await HelloAsync(connection, HelloMode.Pair, ScreenClaim.None, deviceName, ct).ConfigureAwait(false);
 
                 // Safe to send the secret now: the handshake proved this is the host named in the code.
                 await connection.WriteControlAsync(
@@ -111,13 +117,20 @@ public static class ViewerClient
     /// Opens a session with a host paired earlier. No code is needed.
     /// Pass <paramref name="events"/> to receive video; without it the session can only ping.
     /// </summary>
+    /// <remarks>
+    /// A host shares its screen with one viewer at a time. With <paramref name="events"/>, this
+    /// fails with <see cref="ConnectFailure.Busy"/> when another viewer has the screen, unless
+    /// <paramref name="takeOver"/> is set: then that viewer is disconnected and this one gets it.
+    /// </remarks>
     public static async Task<ViewerSession> ConnectAsync(
         DeviceIdentity identity,
         PeerRecord host,
         string deviceName,
         IViewerEvents? events = null,
+        bool takeOver = false,
         CancellationToken cancellationToken = default)
     {
+        var claim = events is null ? ScreenClaim.None : takeOver ? ScreenClaim.TakeOver : ScreenClaim.Ask;
         var address = host.Address ?? throw new ArgumentException("The host record has no address.", nameof(host));
         var port = host.Port ?? Protocol.DefaultPort;
         var pinned = Convert.FromHexString(host.KeyHash);
@@ -140,7 +153,7 @@ public static class ViewerClient
             try
             {
                 var connection = new FrameConnection(link.Stream);
-                var ack = await HelloAsync(connection, HelloMode.Session, deviceName, ct).ConfigureAwait(false);
+                var ack = await HelloAsync(connection, HelloMode.Session, claim, deviceName, ct).ConfigureAwait(false);
                 return new ViewerSession(tcp, link.Stream, connection, ack.DeviceName, $"{address}:{port}", events);
             }
             catch
@@ -203,12 +216,13 @@ public static class ViewerClient
     private static async Task<HelloAck> HelloAsync(
         FrameConnection connection,
         HelloMode mode,
+        ScreenClaim claim,
         string deviceName,
         CancellationToken ct)
     {
         await connection.WriteControlAsync(
             ControlType.Hello,
-            new Hello(Protocol.Version, mode, deviceName, AppInfo.Version).Encode(),
+            new Hello(Protocol.Version, mode, deviceName, AppInfo.Version, claim).Encode(),
             ct).ConfigureAwait(false);
 
         var frame = await connection.ReadAsync(Protocol.PreAuthMaxPayload, ct).ConfigureAwait(false);
@@ -226,6 +240,12 @@ public static class ViewerClient
                 $"The host speaks protocol {ack.ProtocolVersion} and this viewer speaks {Protocol.Version}. Update the older one."),
             HelloStatus.NotPaired => throw new ConnectException(
                 ConnectFailure.NotPaired, "The host no longer recognises this PC. Pair with it again."),
+            HelloStatus.Busy => throw new ConnectException(
+                ConnectFailure.Busy,
+                $"\"{ack.DeviceName}\" is being used from \"{ack.Detail}\" right now. Floo lets one PC at a time use it.")
+            {
+                InUseBy = ack.Detail,
+            },
             _ => throw new ConnectException(ConnectFailure.PairingClosed, PairingClosedMessage),
         };
     }

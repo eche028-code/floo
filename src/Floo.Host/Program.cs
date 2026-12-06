@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.ServiceProcess;
 using Floo.Core;
 using Floo.Core.Security;
+using Floo.Core.Net;
 using Floo.Core.Wire;
 using Floo.Host;
 

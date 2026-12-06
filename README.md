@@ -4,6 +4,9 @@ A self-hosted remote desktop tool for one person's own Windows PCs. The same ins
 on every PC: the **host** half lets that PC be controlled, the **viewer** half controls
 another one. The PCs talk directly to each other over Tailscale.
 
+Opening Floo shows an address book of your PCs: which are online, a Connect button for each,
+and the way to pair with more. Any of your PCs can connect to any other, one at a time.
+
 ## Status
 
 | Phase | What it delivers | State |
@@ -12,6 +15,7 @@ another one. The PCs talk directly to each other over Tailscale.
 | 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
 | 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
+| Address book | Floo's window: your PCs, online or not, connect, pair; one connection at a time | Built; windows checked as drawings with made-up PCs; never connected from the window yet |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
 Still open:
@@ -26,6 +30,14 @@ Still open:
   connecting to the service (none has been paired with it), capture of the login screen,
   lock screen and UAC prompts, Ctrl+Alt+Del, coming back after a restart (that PC has not
   restarted since), upgrading in place, and uninstalling.
+- **The address book has not yet connected to a real PC.** Its windows have been drawn and
+  checked with made-up PCs, it starts and closes cleanly, and it reads the real Tailscale
+  device list. The rules underneath it (a second viewer turned away, taking over, one
+  session per PC) are covered by loopback tests. A connection made from the window itself is
+  untried.
+- **Version 0.4 speaks a new protocol (5).** A 0.4 viewer and a 0.3 host refuse each other
+  with "update the older one". The PC that already has 0.3 installed needs the new
+  `FlooInstall.exe` run on it (it upgrades in place, keeping its key and paired devices).
 - The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
@@ -61,13 +73,14 @@ From the Start Menu:
 
 | Entry | What it does |
 |---|---|
-| **Floo** | Lists the PCs this one is paired with; pick one to connect, or pair a new one |
-| **Floo - pair a new device** | Prints a one-time code that lets another PC connect to this one |
+| **Floo** | The address book: your PCs, connect to one, or let another PC connect to this one |
 | **Floo - check this PC** | Checks the settings a restart depends on; changes nothing |
 
-Pairing is one-directional. To control PC B from PC A: on B, open "Floo - pair a new device";
-on A, open "Floo", press P, and type the address and code B shows. To control A from B as
-well, do the same the other way round.
+Pairing is one-directional. To control PC B from PC A: on B, open Floo and choose **Let
+another PC connect to this one** (Windows asks for administrator rights; the code shows in
+its own window). On A, open Floo, choose **Add a PC**, pick B from the list and type the code.
+To control A from B as well, do the same the other way round. With three PCs that all reach
+each other, that is six pairings, each done once.
 
 "Floo - check this PC" matters before you rely on a restart. It checks that Tailscale is set
 to "Run unattended", that this PC's Tailscale key will not expire, and that the PC never
@@ -81,7 +94,11 @@ sleeps on mains power. Without the first there is no route to the PC until someo
   sitting at.
 - Copy on one PC and paste on the other. See "How the clipboard is shared" below.
 - After the remote PC restarts, connect again: you see its login screen and can sign in.
-- Only one viewer has the screen at a time. A new connection takes over from an older one.
+- One connection at a time, both ways round. A PC controls one other PC at a time: choosing
+  another PC in the address book offers to switch. A PC is used from one other PC at a time:
+  a second PC that connects is told who is using it, and may **take over**, which disconnects
+  the first with a message saying so. A PC that reconnects after a network drop takes over
+  its own old connection without asking.
 
 ### Uninstall
 
@@ -89,6 +106,23 @@ Settings > Apps > Installed apps > Floo > Uninstall. It removes the service, the
 rule, the policy change, the Start Menu entries and the program files. The PC's key and its
 list of paired devices are kept, so reinstalling needs no new pairing; the uninstaller says
 where they are if you want them gone too.
+
+## The address book
+
+Floo.exe opens one window per signed-in user; opening Floo again brings it to the front.
+
+- **PCs you can connect to** are the PCs this one has paired with, in name order. A green dot
+  means Tailscale sees the PC online, grey offline, a hollow circle that Floo cannot tell
+  (the PC is not on Tailscale, or Tailscale is not running here). Online status comes from
+  this PC's own Tailscale program; no other PC is contacted until you connect.
+- **Connect** opens the PC's screen in its own window. The row and the strip at the top say
+  you are connected; **Disconnect** or closing that window ends it. **...** has "Watch only"
+  and "Remove from this list". This PC itself, if paired with itself, opens watch-only.
+- **Other Windows PCs on your Tailscale network** lists the ones not paired yet, with a
+  **Pair...** button that opens "Add a PC" with that PC picked. Being listed lets no one in:
+  pairing always needs the one-time code from the PC itself.
+- **Add a PC** pairs so that this PC can connect to another. **Let another PC connect to this
+  one** shows this PC's code, so that another PC can connect to this one.
 
 ## Commands
 
@@ -104,10 +138,12 @@ Commands that talk to the service need administrator rights and ask for them the
 | `floo-host check` | Test capture, compression, input and the clipboard on this PC |
 | `floo-host uninstall` | Remove Floo from this PC |
 | `floo-host run --pair` | Share this PC without the service, while the window stays open |
-| `floo-viewer` | The menu: pick a paired PC or pair a new one |
+| `Floo` | The address book window |
+| `floo-viewer` | The same list as a text menu |
 | `floo-viewer connect <host>` | Open a paired PC's screen directly |
 | `floo-viewer connect <host> --view-only` | Watch without sending input |
 | `floo-viewer connect <host> --no-clipboard` | Keep clipboards separate |
+| `floo-viewer connect <host> --take-over` | Connect even if another PC is using it; that PC is disconnected |
 | `floo-viewer ping <host>` | Measure the round trip |
 | `floo-viewer watch <host>` | Receive the screen without showing it, and print speeds |
 | `floo-viewer list` / `forget <host>` | Show or remove paired hosts |
@@ -128,8 +164,8 @@ dotnet build Floo.slnx
 dotnet test Floo.slnx
 ```
 
-To make `publish\FlooInstall.exe`, publish the two programs into `build\app`, then build the
-installer, which packs that folder inside itself:
+To make `publish\FlooInstall.exe`, publish the three programs into `build\app`, then build
+the installer, which packs that folder inside itself:
 
 ```powershell
 dotnet publish src/Floo.Host -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
@@ -137,6 +173,10 @@ dotnet publish src/Floo.Host -c Release -r win-x64 --self-contained true -p:Debu
 
 ```powershell
 dotnet publish src/Floo.Viewer -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
+```
+
+```powershell
+dotnet publish src/Floo.App -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
 ```
 
 ```powershell
@@ -214,14 +254,19 @@ it for checking the packaging.
 
 - `src/Floo.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection and
   session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
-  The frame format is documented in `Wire/Protocol.cs`.
+  The frame format is documented in `Wire/Protocol.cs`. `Net/` also holds what the address
+  book is built from: the Tailscale device list, the one-session lock, and the local control
+  pipe to the host on the same PC.
 - `src/Floo.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`), pixel
   conversion, and the video self-check (`Diagnostics/`).
 - `src/Floo.Desktop` the Windows clipboard, and its self-check.
 - `src/Floo.Host` the host program: the service and agent (`ServiceMode.cs`), the running
   host (`HostRuntime.cs`), screen sharing (`DesktopSession.cs`), input, registering with
   Windows (`Installer.cs`) and the doctor.
-- `src/Floo.Viewer` the viewer program: menu, window, decoding, keyboard and mouse capture.
+- `src/Floo.Remote` the window that shows another PC's screen, its decoding, keyboard and mouse
+  capture, and `RemoteConnection`, which opens a session. Shared by both programs below.
+- `src/Floo.App` `Floo.exe`, the address book: its window, "Add a PC" and the pairing code.
+- `src/Floo.Viewer` the `floo-viewer` command: text menu, pairing, connect, ping and watch.
 - `src/Floo.Setup` `FlooInstall.exe`: carries the other programs and unpacks them.
 - `tests/Floo.Tests` unit tests and loopback integration tests. They use made-up pictures
   and stand-in clipboards, and never look at the real screen or the real clipboard.

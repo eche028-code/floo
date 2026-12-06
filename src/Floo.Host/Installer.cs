@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Floo.Core;
+using Floo.Core.Net;
 using Floo.Core.Wire;
 using Microsoft.Win32;
 
@@ -39,6 +40,9 @@ internal static class Installer
     public static string HostProgram => Path.Combine(Directory, "floo-host.exe");
 
     public static string ViewerProgram => Path.Combine(Directory, "floo-viewer.exe");
+
+    /// <summary>Floo.exe, the address book window that the Start Menu entry opens.</summary>
+    public static string AppProgram => Path.Combine(Directory, "Floo.exe");
 
     private static string StartMenuFolder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Floo");
@@ -164,9 +168,14 @@ internal static class Installer
         {
             try
             {
+                // Start clean, so entries an older version added do not linger after an upgrade.
+                if (System.IO.Directory.Exists(StartMenuFolder))
+                {
+                    System.IO.Directory.Delete(StartMenuFolder, recursive: true);
+                }
+
                 System.IO.Directory.CreateDirectory(StartMenuFolder);
-                Shortcut("Floo", ViewerProgram, string.Empty, "Connect to one of your other PCs");
-                Shortcut("Floo - pair a new device", HostProgram, "pair", "Let another PC connect to this one");
+                Shortcut("Floo", AppProgram, string.Empty, "Your PCs: connect to one, or let another connect to this one");
                 Shortcut("Floo - check this PC", HostProgram, "doctor", "Check the settings a restart depends on");
                 return "added";
             }
@@ -196,14 +205,13 @@ internal static class Installer
             : "Floo is installed, but the host has not answered yet. Open \"Floo - check this PC\" from the Start Menu in a moment.");
         Console.WriteLine();
         Console.WriteLine("Next, from the Start Menu:");
-        Console.WriteLine("  Floo - pair a new device    to let another PC connect to this one");
-        Console.WriteLine("  Floo - check this PC        to check the settings a restart depends on");
-        Console.WriteLine("  Floo                        to connect to one of your other PCs");
+        Console.WriteLine("  Floo                    your PCs: connect to one, or let another PC connect to this one");
+        Console.WriteLine("  Floo - check this PC    check the settings a restart depends on");
         if (allowFrom == TailscaleRange)
         {
             Console.WriteLine();
             Console.WriteLine("The firewall rule admits every device on your Tailscale network. Only paired devices get further,");
-            Console.WriteLine("but you can narrow it: run FlooInstall.exe again and give it the other PC's Tailscale address.");
+            Console.WriteLine("but you can narrow it: run FlooInstall.exe again and give it your other PCs' Tailscale addresses.");
         }
 
         return 0;
@@ -219,6 +227,8 @@ internal static class Installer
 
         try
         {
+            Step("Closing Floo windows", CloseOpenWindows);
+
             Step("Stopping and removing the service", () =>
             {
                 if (!ServiceExists())
@@ -336,13 +346,50 @@ internal static class Installer
         key.SetValue("Publisher", "Floo (self-hosted)");
         key.SetValue("Comments", "Self-hosted remote desktop between your own PCs.");
         key.SetValue("InstallLocation", Directory);
-        key.SetValue("DisplayIcon", ViewerProgram);
+        key.SetValue("DisplayIcon", AppProgram);
         key.SetValue("UninstallString", $"\"{HostProgram}\" uninstall");
         key.SetValue("QuietUninstallString", $"\"{HostProgram}\" uninstall --quiet");
         key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
         key.SetValue("EstimatedSize", (int)(bytes / 1024), RegistryValueKind.DWord);
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+    }
+
+    /// <summary>
+    /// Closes any open address book from this install, so its program file can be deleted.
+    /// A window that does not close when asked (it asks before ending a session) is ended.
+    /// </summary>
+    private static string CloseOpenWindows()
+    {
+        var closed = 0;
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppProgram)))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.MainModule?.FileName is not { } path || !SamePath(path, AppProgram))
+                    {
+                        continue;
+                    }
+
+                    process.CloseMainWindow();
+                    if (!process.WaitForExit(3000))
+                    {
+                        process.Kill();
+                        process.WaitForExit(2000);
+                    }
+
+                    closed++;
+                }
+                catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+                {
+                    // Gone already, or not ours to touch.
+                }
+            }
+        }
+
+        return closed == 0 ? "none open" : $"{closed} closed";
     }
 
     /// <summary>Creates a Start Menu shortcut through the Windows Script Host, which every Windows has.</summary>

@@ -19,7 +19,7 @@ namespace Floo.Core.Wire;
 public static class Protocol
 {
     /// <summary>Bumped whenever a frame or message layout changes incompatibly.</summary>
-    public const ushort Version = 4;
+    public const ushort Version = 5;
 
     public const int DefaultPort = 38417;
 

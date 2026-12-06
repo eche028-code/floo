@@ -1,10 +1,8 @@
 using Floo.Core;
-using Floo.Core.Clipboard;
 using Floo.Core.Net;
 using Floo.Core.Security;
 using Floo.Core.Wire;
-using Floo.Desktop;
-using Floo.Viewer;
+using Floo.Remote;
 
 return await ViewerCli.RunAsync(args);
 
@@ -15,20 +13,23 @@ internal static class ViewerCli
 
           floo-viewer
               With nothing after it: list the paired PCs and pick one to connect to.
+              (Floo.exe shows the same list in a window.)
 
           floo-viewer pair <address> <code> [--port <n>]
               Pair with a host, using the address and code its "pair" command printed.
 
-          floo-viewer connect <host> [--view-only] [--no-clipboard] [--mbps <n>] [--fps <n>]
+          floo-viewer connect <host> [--view-only] [--no-clipboard] [--take-over] [--mbps <n>] [--fps <n>]
               Open a window showing the host's screen and control it with this
               PC's mouse and keyboard. Text and pictures copied on either PC are
               shared while connected. With --view-only, watch without controlling
               or sharing the clipboard. With --no-clipboard, keep clipboards separate.
+              Floo connects to one PC at a time, and a PC can be used from one other
+              PC at a time. With --take-over, disconnect whoever is using the host.
 
           floo-viewer ping <host> [--count <n>]
               Connect to a paired host and measure the round trip. No code needed.
 
-          floo-viewer watch <host> [--seconds <n>] [--stress]
+          floo-viewer watch <host> [--seconds <n>] [--stress] [--take-over]
               Receive the host's screen without showing it and print speeds.
 
           floo-viewer list
@@ -108,8 +109,8 @@ internal static class ViewerCli
             if (answer.Equals("p", StringComparison.OrdinalIgnoreCase))
             {
                 Console.WriteLine();
-                Console.WriteLine("On the other PC, open \"Floo - pair a new device\" from its Start Menu.");
-                Console.WriteLine("It shows a line ending in an address and a code. Type them here.");
+                Console.WriteLine("On the other PC, open Floo and choose \"Let another PC connect to this one\".");
+                Console.WriteLine("It shows this PC's address and a code. Type them here.");
                 Console.Write("Address: ");
                 var address = Console.ReadLine()?.Trim();
                 Console.Write("Code:    ");
@@ -142,8 +143,8 @@ internal static class ViewerCli
                 "menu" => await MenuAsync(),
                 "pair" => await PairAsync(CommandLine.Parse(rest, [], ["port"])),
                 "ping" => await PingAsync(CommandLine.Parse(rest, [], ["count"])),
-                "connect" => await ConnectAsync(CommandLine.Parse(rest, ["view-only", "no-clipboard"], ["seconds", "mbps", "fps"])),
-                "watch" => await WatchAsync(CommandLine.Parse(rest, ["stress"], ["seconds", "mbps", "fps", "escape-on-signal"])),
+                "connect" => await ConnectAsync(CommandLine.Parse(rest, ["view-only", "no-clipboard", "take-over"], ["seconds", "mbps", "fps"])),
+                "watch" => await WatchAsync(CommandLine.Parse(rest, ["stress", "take-over"], ["seconds", "mbps", "fps", "escape-on-signal"])),
                 "list" => List(CommandLine.Parse(rest, [], [])),
                 "forget" => Forget(CommandLine.Parse(rest, [], [])),
                 var other => throw new UsageException($"Unknown command \"{other}\"."),
@@ -155,6 +156,10 @@ internal static class ViewerCli
             Console.Error.WriteLine();
             Console.Error.WriteLine(Usage);
             return 2;
+        }
+        catch (ConnectException e) when (e.Reason == ConnectFailure.Busy)
+        {
+            return Fail($"{e.Message} Add --take-over to connect anyway; \"{e.InUseBy}\" will be disconnected.");
         }
         catch (ConnectException e)
         {
@@ -231,59 +236,43 @@ internal static class ViewerCli
             throw new UsageException("connect needs the host's name. See \"floo-viewer list\".");
         }
 
-        var fps = options.IntValue("fps", 60, 5, 60);
-        var mbps = options.IntValue("mbps", 8, 1, 50);
+        var remoteOptions = new RemoteOptions
+        {
+            ViewOnly = options.Has("view-only"),
+            ShareClipboard = !options.Has("no-clipboard"),
+            FramesPerSecond = options.IntValue("fps", 60, 5, 60),
+            MegabitsPerSecond = options.IntValue("mbps", 8, 1, 50),
+            TakeOver = options.Has("take-over"),
+        };
         var closeAfter = options.IntValue("seconds", 0, 0, 86_400);
 
-        var directory = AppPaths.DataDirectory("viewer");
-        var host = OpenHosts(directory).FindByName(options.Positionals[0]);
+        var host = OpenHosts(AppPaths.DataDirectory("viewer")).FindByName(options.Positionals[0]);
         if (host is null)
         {
             return Fail($"No paired host is called \"{options.Positionals[0]}\". See \"floo-viewer list\".");
         }
 
-        using var identity = DeviceIdentity.LoadOrCreate(directory, "viewer");
-        using var receiver = new VideoReceiver();
-        await using var session = await ViewerClient.ConnectAsync(identity, host, DeviceNames.Local, receiver);
-        receiver.Attach(session);
-        session.StartKeepAlive(TimeSpan.FromSeconds(2));
-
-        var viewOnly = options.Has("view-only");
-        if (!viewOnly && string.Equals(session.HostName, DeviceNames.Local, StringComparison.OrdinalIgnoreCase))
+        using var oneAtATime = OutgoingSessionLock.TryTake();
+        if (oneAtATime is null)
         {
-            viewOnly = true;
-            Console.WriteLine("The host is this same PC, so the session is view-only. Controlling a PC from itself feeds back on itself.");
+            return Fail(OneAtATimeMessage);
         }
 
-        Console.WriteLine($"Connected to \"{session.HostName}\"{(viewOnly ? " (view only)" : string.Empty)}. Close the window to disconnect.");
-        if (!viewOnly)
+        await using var connection = await RemoteConnection.OpenAsync(host, remoteOptions);
+        foreach (var note in connection.Notes)
+        {
+            Console.WriteLine(note);
+        }
+
+        Console.WriteLine($"Connected to \"{connection.Session.HostName}\"{(connection.ViewOnly ? " (view only)" : string.Empty)}. Close the window to disconnect.");
+        if (!connection.ViewOnly)
         {
             Console.WriteLine("Ctrl+Alt+End sends Ctrl+Alt+Del to the host. It works when the host runs as the installed service.");
         }
 
-        // Clipboard sharing goes with control: off when only watching, or when asked.
-        WindowsClipboard? clipboard = null;
-        ClipboardSync? clipboardSync = null;
-        if (!viewOnly && !options.Has("no-clipboard"))
+        if (connection.ClipboardShared)
         {
-            try
-            {
-                clipboard = new WindowsClipboard();
-                clipboardSync = new ClipboardSync(
-                    clipboard,
-                    (type, payload, ct) => session.SendAsync(Channel.Clipboard, (byte)type, payload, ct),
-                    _ => { });
-                receiver.ClipboardFrame += clipboardSync.OnFrame;
-                await session.SendAsync(Channel.Clipboard, (byte)ClipboardType.Start, ReadOnlyMemory<byte>.Empty);
-
-                // Offer what is on this clipboard now, so "copy here, connect, paste there" works.
-                clipboardSync.Start(sendCurrent: true);
-                Console.WriteLine("Clipboard: text and pictures you copy on either PC are shared while connected.");
-            }
-            catch (InvalidOperationException e)
-            {
-                Console.WriteLine($"Clipboard sharing is off: {e.Message}");
-            }
+            Console.WriteLine("Clipboard: text and pictures you copy on either PC are shared while connected.");
         }
 
         // Windows Forms needs its own single-threaded apartment thread with a message loop.
@@ -293,8 +282,7 @@ internal static class ViewerCli
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
-            using var form = new ViewerForm(session, receiver, viewOnly);
-            form.Shown += (_, _) => session.StartVideo((byte)fps, (uint)mbps * 1000);
+            using var form = connection.CreateWindow();
             if (closeAfter > 0)
             {
                 var timer = new System.Windows.Forms.Timer { Interval = closeAfter * 1000 };
@@ -317,13 +305,6 @@ internal static class ViewerCli
         ui.Start();
         await Task.Run(ui.Join);
 
-        if (clipboardSync is not null)
-        {
-            await clipboardSync.DisposeAsync();
-        }
-
-        clipboard?.Dispose();
-
         Console.WriteLine($"Disconnected. {drawn} pictures were shown.");
         if (endReason is not null)
         {
@@ -333,6 +314,9 @@ internal static class ViewerCli
 
         return 0;
     }
+
+    private const string OneAtATimeMessage =
+        "This PC is already connected to another PC. Floo connects to one PC at a time: close that connection first.";
 
     /// <summary>
     /// Receives and decodes the host's screen without showing it, and prints measurements.
@@ -357,6 +341,12 @@ internal static class ViewerCli
             return Fail($"No paired host is called \"{options.Positionals[0]}\". See \"floo-viewer list\".");
         }
 
+        using var oneAtATime = OutgoingSessionLock.TryTake();
+        if (oneAtATime is null)
+        {
+            return Fail(OneAtATimeMessage);
+        }
+
         using var identity = DeviceIdentity.LoadOrCreate(directory, "viewer");
         using var receiver = new VideoReceiver();
         var size = "unknown size";
@@ -375,7 +365,8 @@ internal static class ViewerCli
             pointersUsable += built is null ? 0 : 1;
         };
 
-        await using var session = await ViewerClient.ConnectAsync(identity, host, DeviceNames.Local, receiver);
+        await using var session = await ViewerClient.ConnectAsync(
+            identity, host, DeviceNames.Local, receiver, takeOver: options.Has("take-over"));
         receiver.Attach(session);
         session.StartKeepAlive(TimeSpan.FromSeconds(2));
 

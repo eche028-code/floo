@@ -13,6 +13,11 @@ namespace Floo.Core.Net;
 /// connection through to a session only when the viewer's key is on the paired list.
 /// Everything a stranger can reach happens inside a short deadline and with small
 /// message limits.
+///
+/// The screen goes to one viewer at a time. A second viewer that asks for it is turned away
+/// with the first one's name, unless it asks to take over; then the first is disconnected.
+/// A viewer that connects again while its own earlier connection still holds the screen
+/// (after a network drop, say) takes over from itself without asking.
 /// </summary>
 public sealed class HostListener(
     DeviceIdentity identity,
@@ -29,6 +34,7 @@ public sealed class HostListener(
     private readonly Lock _gate = new();
     private TcpListener? _listener;
     private PairingWindow? _pairing;
+    private Occupant? _screen;
     private long _nextConnectionId;
 
     /// <summary>A session with no traffic for this long is dropped.</summary>
@@ -50,6 +56,18 @@ public sealed class HostListener(
         listener.Start(backlog: 16);
         _listener = listener;
         return (IPEndPoint)listener.LocalEndpoint;
+    }
+
+    /// <summary>The name of the viewer that has the screen, or null when nobody does.</summary>
+    public string? ScreenInUseBy
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _screen?.Viewer.Name;
+            }
+        }
     }
 
     /// <summary>Opens pairing, replacing any window that was already open.</summary>
@@ -130,9 +148,17 @@ public sealed class HostListener(
                     return;
                 }
 
-                await using (signedIn.Stream.ConfigureAwait(false))
+                try
                 {
-                    await ServeAsync(signedIn.Connection, signedIn.Viewer, remote, token).ConfigureAwait(false);
+                    await using (signedIn.Stream.ConfigureAwait(false))
+                    {
+                        await ServeAsync(signedIn.Connection, signedIn.Occupant, remote, token).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    ReleaseScreen(signedIn.Occupant);
+                    signedIn.Occupant.Stop.Dispose();
                 }
             }
         }
@@ -173,6 +199,7 @@ public sealed class HostListener(
 
             var link = await SecureTransport.AcceptAsync(client.GetStream(), identity, ct).ConfigureAwait(false);
             var keep = false;
+            Occupant? occupant = null;
             try
             {
                 var connection = new FrameConnection(link.Stream);
@@ -205,14 +232,41 @@ public sealed class HostListener(
                     return null;
                 }
 
+                occupant = new Occupant(viewer, wantsScreen: hello.Claim != ScreenClaim.None);
+                if (occupant.WantsScreen)
+                {
+                    var (granted, previous) = ClaimScreen(occupant, hello.Claim == ScreenClaim.TakeOver);
+                    if (!granted)
+                    {
+                        await AckAsync(connection, HelloStatus.Busy, ct, previous!.Viewer.Name).ConfigureAwait(false);
+                        log($"{remote}: \"{viewer.Name}\" turned away, \"{previous.Viewer.Name}\" is using the screen");
+                        return null;
+                    }
+
+                    if (previous is not null)
+                    {
+                        var itself = SameViewer(previous.Viewer, viewer);
+                        previous.Close(itself ? "This PC connected again." : $"\"{viewer.Name}\" took over the screen.");
+                        log(itself
+                            ? $"\"{viewer.Name}\" connected again; its earlier connection is closed"
+                            : $"\"{viewer.Name}\" took over the screen from \"{previous.Viewer.Name}\"");
+                    }
+                }
+
                 await AckAsync(connection, HelloStatus.Ok, ct).ConfigureAwait(false);
                 keep = true;
-                return new SignedIn(link.Stream, connection, viewer);
+                return new SignedIn(link.Stream, connection, occupant);
             }
             finally
             {
                 if (!keep)
                 {
+                    if (occupant is not null)
+                    {
+                        ReleaseScreen(occupant);
+                        occupant.Stop.Dispose();
+                    }
+
                     await link.Stream.DisposeAsync().ConfigureAwait(false);
                 }
             }
@@ -295,26 +349,16 @@ public sealed class HostListener(
     /// The paired session. Pings and goodbyes are handled here; video and input frames go to
     /// the session object the host application supplied.
     /// </summary>
-    private async Task ServeAsync(FrameConnection connection, PeerRecord viewer, string remote, CancellationToken token)
+    private async Task ServeAsync(FrameConnection connection, Occupant occupant, string remote, CancellationToken token)
     {
+        var viewer = occupant.Viewer;
         log($"\"{viewer.Name}\" connected from {remote}");
 
-        using var sessionStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        string? closeReason = null;
-        var context = new HostSessionContext(connection, viewer, log, reason =>
-        {
-            Interlocked.CompareExchange(ref closeReason, reason, null);
-            try
-            {
-                sessionStop.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The session already ended on its own.
-            }
-        });
+        using var sessionStop = CancellationTokenSource.CreateLinkedTokenSource(token, occupant.Stop.Token);
+        var context = new HostSessionContext(connection, viewer, log, occupant.Close);
 
-        var session = SessionFactory?.Invoke(context);
+        // Pings and the like get no session: the screen, keyboard and clipboard are for the one viewer that holds it.
+        var session = occupant.WantsScreen ? SessionFactory?.Invoke(context) : null;
         try
         {
             while (true)
@@ -327,7 +371,9 @@ public sealed class HostListener(
                 {
                     if (session is null)
                     {
-                        throw new ProtocolException($"This host does not offer the {frame.Channel} channel.");
+                        throw new ProtocolException(occupant.WantsScreen
+                            ? $"This host does not offer the {frame.Channel} channel."
+                            : $"The {frame.Channel} channel needs a connection that asked for the screen.");
                     }
 
                     await session.OnFrameAsync(frame, sessionStop.Token).ConfigureAwait(false);
@@ -354,7 +400,7 @@ public sealed class HostListener(
         {
             // The viewer went away without saying goodbye. Normal on a network drop.
         }
-        catch (OperationCanceledException) when (closeReason is not null)
+        catch (OperationCanceledException) when (occupant.Reason is { } closeReason)
         {
             try
             {
@@ -374,17 +420,80 @@ public sealed class HostListener(
                 await session.DisposeAsync().ConfigureAwait(false);
             }
 
-            log(closeReason is null
+            log(occupant.Reason is not { } reason
                 ? $"\"{viewer.Name}\" disconnected"
-                : $"\"{viewer.Name}\" disconnected: {closeReason}");
+                : $"\"{viewer.Name}\" disconnected: {reason}");
         }
     }
 
-    private ValueTask AckAsync(FrameConnection connection, HelloStatus status, CancellationToken ct) =>
+    /// <summary>
+    /// Gives the screen to <paramref name="claimant"/> if it is free, if the claimant is taking
+    /// over, or if the holder is the same viewer. Returns whoever had it before.
+    /// </summary>
+    private (bool Granted, Occupant? Previous) ClaimScreen(Occupant claimant, bool takeOver)
+    {
+        lock (_gate)
+        {
+            var current = _screen;
+            if (current is not null && !takeOver && !SameViewer(current.Viewer, claimant.Viewer))
+            {
+                return (false, current);
+            }
+
+            _screen = claimant;
+            return (true, current);
+        }
+    }
+
+    private void ReleaseScreen(Occupant occupant)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_screen, occupant))
+            {
+                _screen = null;
+            }
+        }
+    }
+
+    private static bool SameViewer(PeerRecord a, PeerRecord b) =>
+        string.Equals(a.KeyHash, b.KeyHash, StringComparison.OrdinalIgnoreCase);
+
+    private ValueTask AckAsync(FrameConnection connection, HelloStatus status, CancellationToken ct, string detail = "") =>
         connection.WriteControlAsync(
             ControlType.HelloAck,
-            new HelloAck(Protocol.Version, status, deviceName).Encode(),
+            new HelloAck(Protocol.Version, status, deviceName, detail).Encode(),
             ct);
 
-    private readonly record struct SignedIn(SslStream Stream, FrameConnection Connection, PeerRecord Viewer);
+    private readonly record struct SignedIn(SslStream Stream, FrameConnection Connection, Occupant Occupant);
+
+    /// <summary>A signed-in connection, as seen by the rest of the host: who it is, and how to end it from elsewhere.</summary>
+    private sealed class Occupant(PeerRecord viewer, bool wantsScreen)
+    {
+        private string? _reason;
+
+        public PeerRecord Viewer { get; } = viewer;
+
+        /// <summary>True for a session that asked for the screen; false for pings.</summary>
+        public bool WantsScreen { get; } = wantsScreen;
+
+        public CancellationTokenSource Stop { get; } = new();
+
+        /// <summary>Why the host ended the connection, or null if it did not.</summary>
+        public string? Reason => Volatile.Read(ref _reason);
+
+        /// <summary>Ends the connection from the host's side. The viewer is told <paramref name="reason"/>.</summary>
+        public void Close(string reason)
+        {
+            Interlocked.CompareExchange(ref _reason, reason, null);
+            try
+            {
+                Stop.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The connection already ended on its own.
+            }
+        }
+    }
 }

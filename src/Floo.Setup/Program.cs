@@ -175,9 +175,9 @@ internal static class Setup
 
     private static string? AskWhoMayConnect()
     {
-        Console.WriteLine("Which PC will control this one? Type its Tailscale address (it starts with 100.) and the");
-        Console.WriteLine("firewall will admit only that PC. Leave it empty to admit any device on your Tailscale network;");
-        Console.WriteLine("either way, only devices you pair can get any further.");
+        Console.WriteLine("Which PCs will control this one? Type their Tailscale addresses (they start with 100.),");
+        Console.WriteLine("separated by commas, and the firewall will admit only those. Leave it empty to admit any device");
+        Console.WriteLine("on your Tailscale network; either way, only devices you pair can get any further.");
         while (true)
         {
             Console.Write("Address: ");
@@ -194,7 +194,7 @@ internal static class Setup
                 return addresses;
             }
 
-            Console.WriteLine("That is not an IP address. Example: 100.101.102.103");
+            Console.WriteLine("That is not a list of IP addresses. Example: 100.101.102.103, 100.64.0.7");
         }
     }
 

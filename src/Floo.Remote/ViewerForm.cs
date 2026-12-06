@@ -12,13 +12,13 @@ using Size = System.Drawing.Size;
 using Rect = Vortice.Mathematics.Rect;
 using WinFormsTimer = System.Windows.Forms.Timer;
 
-namespace Floo.Viewer;
+namespace Floo.Remote;
 
 /// <summary>
 /// The window that shows the remote screen and sends this PC's mouse and keyboard to it.
 /// The picture is drawn with Direct2D, scaled to fit the window with its shape preserved.
 /// </summary>
-internal sealed partial class ViewerForm : Form
+public sealed partial class ViewerForm : Form
 {
     private const int WmMouseHWheel = 0x020E;
     private const int WmSysCommand = 0x0112;

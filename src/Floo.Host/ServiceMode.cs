@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using Microsoft.Win32;
 using Floo.Core;
+using Floo.Core.Net;
 
 namespace Floo.Host;
 

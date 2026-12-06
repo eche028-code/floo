@@ -9,13 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Floo.Core\Floo.Core.csproj" />
-    <ProjectReference Include="..\Floo.Media\Floo.Media.csproj" />
-    <ProjectReference Include="..\Floo.Desktop\Floo.Desktop.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
+    <ProjectReference Include="..\Floo.Remote\Floo.Remote.csproj" />
   </ItemGroup>
 
 </Project>

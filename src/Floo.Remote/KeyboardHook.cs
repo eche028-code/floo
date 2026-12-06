@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Floo.Core.Wire;
 
-namespace Floo.Viewer;
+namespace Floo.Remote;
 
 /// <summary>
 /// Sees every key press before Windows acts on it, so combinations like Alt+Tab and the
