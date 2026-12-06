@@ -41,6 +41,11 @@ Still open:
   file swap, including its roll-back. A whole update (GitHub, service, installer, window
   reopening) can first be tried when a second release exists, since 0.5 has nothing newer to
   update to.
+- **Floo 0.5.0 connects only between Windows 11 PCs.** It insisted on TLS 1.3, which Windows
+  10 does not have, so on Windows 10 every connection failed. The code after 0.5.0 also
+  accepts TLS 1.2, and all its tests pass on a Windows 10 PC; it is not released yet. Until a
+  PC on 0.5.0 is updated, a Windows 10 PC cannot connect to it or ask it to update, so update
+  that PC from its own Floo window.
 - **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs 0.5's
   `FlooInstall.exe` run on it once by hand (it upgrades in place, keeping its key and paired
   devices). From then on the Update button does it.
@@ -291,8 +296,13 @@ release signed with the old key, then sign with the new one.
 - A pairing code carries part of the host's key hash and a one-time secret. The viewer checks
   the host's key against the code before sending the secret, so a machine in between cannot
   pose as the host. The code works once, expires after 5 minutes, and closes after 5 wrong guesses.
-- After pairing, every connection is TLS 1.3 with a certificate on both sides. Each side
-  accepts only the exact key it pinned at pairing.
+- After pairing, every connection is TLS with a certificate on both sides: TLS 1.3 when both
+  PCs have it, TLS 1.2 when one runs Windows 10, which has no TLS 1.3. Over TLS 1.2 Floo
+  accepts only ECDHE key exchange with AES-GCM, so every connection has forward secrecy and
+  authenticated encryption; one that falls short is closed. Each side accepts only the exact
+  key it pinned at pairing.
+- Under TLS 1.2 the two certificates, which carry the PCs' names, are sent before encryption
+  starts. They still travel inside Tailscale's own encryption.
 - The host listens on its Tailscale address only. If Tailscale restarts or the address
   changes, the host starts listening again on the new one.
 - Nothing a stranger can send reaches screen capture or input. Those start only after the

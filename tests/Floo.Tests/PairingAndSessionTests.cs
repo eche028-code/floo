@@ -197,6 +197,84 @@ public class PairingAndSessionTests
         Assert.Equal(ConnectFailure.Unreachable, error.Reason);
     }
 
+    [Theory]
+    [InlineData(true)]  // answers with a TLS "protocol version" alert, as a host that wants only TLS 1.3 may
+    [InlineData(false)] // hangs up without a word
+    public async Task HostThatCannotAgreeOnEncryption_IsNotReportedAsAnImpostor(bool sendsAlert)
+    {
+        using var viewer = new TestViewer("Laptop");
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var refusing = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                _ = await stream.ReadAsync(new byte[512]); // the viewer's hello
+                if (sendsAlert)
+                {
+                    await stream.WriteAsync(new byte[] { 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46 });
+                }
+            });
+
+            var record = new PeerRecord
+            {
+                Name = "Desktop",
+                KeyHash = new string('A', 64),
+                Address = "127.0.0.1",
+                Port = ((IPEndPoint)listener.LocalEndpoint).Port,
+            };
+            var error = await Assert.ThrowsAsync<ConnectException>(
+                () => ViewerClient.ConnectAsync(viewer.Identity, record, viewer.Name));
+            await refusing;
+
+            Assert.Equal(ConnectFailure.SecureConnectionFailed, error.Reason);
+            Assert.Contains("encrypted connection", error.Message);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Connections_UseTls13_OrTls12WithForwardSecrecy()
+    {
+        using var directory = new TempDirectory();
+        using var hostIdentity = DeviceIdentity.LoadOrCreate(Path.Combine(directory.Path, "host"), "host");
+        using var viewerIdentity = DeviceIdentity.LoadOrCreate(Path.Combine(directory.Path, "viewer"), "viewer");
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var accepting = Task.Run(async () =>
+            {
+                var client = await listener.AcceptTcpClientAsync();
+                return await SecureTransport.AcceptAsync(client.GetStream(), hostIdentity, CancellationToken.None);
+            });
+
+            using var tcp = new System.Net.Sockets.TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+            var viewerSide = await SecureTransport.ConnectAsync(
+                tcp.GetStream(), viewerIdentity, key => key.AsSpan().SequenceEqual(hostIdentity.KeyHash), CancellationToken.None);
+            var hostSide = await accepting;
+
+            await using (viewerSide.Stream)
+            await using (hostSide.Stream)
+            {
+                Assert.Equal(hostIdentity.KeyHash, viewerSide.PeerKeyHash);
+                Assert.Equal(viewerIdentity.KeyHash, hostSide.PeerKeyHash);
+                Assert.True(SecureTransport.IsStrongEnough(viewerSide.Stream.SslProtocol, viewerSide.Stream.NegotiatedCipherSuite));
+                Assert.Equal(viewerSide.Stream.SslProtocol, hostSide.Stream.SslProtocol);
+            }
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
     private static PairingCode ParseCode(string text)
     {
         Assert.True(PairingCode.TryParse(text, out var code));

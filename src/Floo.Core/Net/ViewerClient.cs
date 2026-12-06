@@ -14,6 +14,13 @@ public enum ConnectFailure
     Unreachable,
     TimedOut,
     HostIdentityMismatch,
+
+    /// <summary>
+    /// The two PCs could not set up encryption, before either key was checked. Floo 0.5.0 and
+    /// older need TLS 1.3, so they connect only between Windows 11 PCs.
+    /// </summary>
+    SecureConnectionFailed,
+
     VersionMismatch,
     NotPaired,
     PairingClosed,
@@ -291,9 +298,17 @@ public static class ViewerClient
                     .ConfigureAwait(false);
                 return (tcp, link);
             }
-            catch (AuthenticationException e)
+            catch (UnexpectedKeyException e)
             {
                 throw new ConnectException(ConnectFailure.HostIdentityMismatch, identityMismatchMessage, e);
+            }
+            catch (Exception e) when (e is AuthenticationException or IOException)
+            {
+                throw new ConnectException(
+                    ConnectFailure.SecureConnectionFailed,
+                    $"Could not set up an encrypted connection with {address}:{port} ({Innermost(e).Message.TrimEnd('.')}). " +
+                    "If that PC runs Floo 0.5.0 or older, update Floo on it: those versions connect only between Windows 11 PCs.",
+                    e);
             }
         }
         catch
@@ -301,6 +316,16 @@ public static class ViewerClient
             tcp.Dispose();
             throw;
         }
+    }
+
+    private static Exception Innermost(Exception e)
+    {
+        while (e.InnerException is { } inner)
+        {
+            e = inner;
+        }
+
+        return e;
     }
 
     private static async Task<HelloAck> HelloAsync(

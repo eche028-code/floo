@@ -1,4 +1,7 @@
+using System.Net.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
+using Floo.Core.Net;
 using Floo.Core.Security;
 
 namespace Floo.Tests;
@@ -39,6 +42,23 @@ public class SecurityTests
     public void Base32_RejectsMalformedText(string text)
     {
         Assert.False(Base32.TryDecode(text, new byte[5]));
+    }
+
+    [Theory]
+    [InlineData(SslProtocols.Tls13, TlsCipherSuite.TLS_AES_256_GCM_SHA384, true)]
+    [InlineData(SslProtocols.Tls13, TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256, true)]
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, true)]
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, true)]
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384, false)] // no authenticated encryption
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_RSA_WITH_AES_256_GCM_SHA384, false)]         // no forward secrecy
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384, false)]  // static ECDH: no forward secrecy
+#pragma warning disable SYSLIB0039 // TLS 1.0 and 1.1 are obsolete: that is the point of the case
+    [InlineData(SslProtocols.Tls11, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, false)]
+#pragma warning restore SYSLIB0039
+    public void SecureTransport_AcceptsTls13_AndTls12OnlyWithForwardSecrecyAndAesGcm(
+        SslProtocols protocol, TlsCipherSuite suite, bool accepted)
+    {
+        Assert.Equal(accepted, SecureTransport.IsStrongEnough(protocol, suite));
     }
 
     [Fact]
