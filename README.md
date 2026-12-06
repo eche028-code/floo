@@ -20,25 +20,27 @@ connect to any other, one at a time.
 | 3 Always on | Installer, Windows service, login screen, survives restart | Running as a service that another PC connects to; upgrading in place works; restart, login screen and uninstalling pending |
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.1 built and installed by hand on one PC, not yet published; GitHub has only 0.5.0, so no PC has updated with the button yet |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.2 ready to publish; GitHub has only 0.5.0, so no PC has updated with the button yet |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
-and drops the `floo-viewer` command-line program.
+and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
+service again if it stays stopped.
 
 Still open:
 
-- **0.6.1 is not published.** It is built from `44e6116`, passes all 207 tests on a Windows 10
-  PC, and is installed on that PC. 0.6.0 was never published, so GitHub still offers only
-  0.5.0. Publishing needs the PC that holds the release key, with the GitHub CLI (`gh`)
-  signed in there; see "Releasing". Until then no PC is offered an update.
+- **0.6.2 is not published.** Its code passes all 216 tests on a Windows 10 PC and is
+  installed there by hand, from a build still stamped 0.6.1. Neither 0.6.0 nor 0.6.1 was
+  published, so GitHub still offers only 0.5.0. Publishing needs the PC that holds the release
+  key, with the GitHub CLI (`gh`) signed in there; see "Releasing". Until then no PC is offered
+  an update.
 - **Updating with the button is untried on a real PC.** Running `FlooInstall.exe --update` by
   hand upgraded a PC in place from an earlier build to 0.6.1: it stopped the service, swapped
   the files, kept the firewall rule, the Ctrl+Alt+Del setting and the access settings, and
   started the service again. The pieces of the button's way are tested on their own: the
   signature and download checks, a PC asking another to update over a real loopback
   connection, and the file swap, including its roll-back. The whole of it (GitHub, service,
-  installer, window reopening) can first be tried once 0.6.1 is published.
+  installer, window reopening) can first be tried once 0.6.2 is published.
 - **Phase 3 is proven only in part.** On the PC where it was first installed, confirmed partly
   with `floo-host doctor`: the "Floo Host" service runs as SYSTEM, starts with Windows and
   restarts itself if it fails; it starts the agent in the signed-in session, and the agent
@@ -49,7 +51,7 @@ Still open:
 - **A PC on 0.5.0 cannot reach or be reached from a newer one.** 0.5.0 insisted on TLS 1.3,
   which Windows 10 does not have, and it admits only PCs paired with it, while pairing is gone
   from 0.6 on. So a newer Floo cannot connect to a PC on 0.5.0, nor ask it to update. Update
-  that PC from its own Floo window once 0.6.1 is published, or run the new `FlooInstall.exe`
+  that PC from its own Floo window once 0.6.2 is published, or run the new `FlooInstall.exe`
   on it now. A Windows 11 PC on 0.5.0 that was paired with a Windows 11 PC can still connect
   to it once that PC has the new Floo, if its admin panel allows.
 - **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs the newest
