@@ -54,7 +54,6 @@ if (Test-Path build\app) { Remove-Item build\app -Recurse -Force }
 $app = @("-c", "Release", "-r", "win-x64", "--self-contained", "true", "-p:DebugType=embedded",
          "-p:SatelliteResourceLanguages=en", "-o", "build/app", "--nologo", "-v", "q")
 Invoke-Step "Building floo-host" { dotnet publish src/Floo.Host @app }
-Invoke-Step "Building floo-viewer" { dotnet publish src/Floo.Viewer @app }
 Invoke-Step "Building Floo" { dotnet publish src/Floo.App @app }
 Invoke-Step "Building FlooInstall.exe" {
     dotnet publish src/Floo.Setup -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `

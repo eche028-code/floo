@@ -39,8 +39,6 @@ internal static class Installer
 
     public static string HostProgram => Path.Combine(Directory, "floo-host.exe");
 
-    public static string ViewerProgram => Path.Combine(Directory, "floo-viewer.exe");
-
     /// <summary>Floo.exe, the address book window that the Start Menu entry opens.</summary>
     public static string AppProgram => Path.Combine(Directory, "Floo.exe");
 

@@ -15,8 +15,8 @@ namespace Floo.App;
 /// connect to, whether each is online and runs Floo, and the way into the admin panel.
 ///
 /// Floo connects to one PC at a time. While a session is open its row says so, and choosing
-/// another PC offers to switch. The same rule holds across programs: a "floo-viewer connect"
-/// in a command window and this window cannot both have a session open.
+/// another PC offers to switch. The rule holds across signed-in users too: two users' Floo
+/// windows on the same PC cannot both have a session open.
 /// </summary>
 internal sealed partial class AddressBookForm : Form
 {

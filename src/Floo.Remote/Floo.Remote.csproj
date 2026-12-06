@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The window that shows another PC's screen, and what feeds it. Used by both Floo.exe and floo-viewer. -->
+  <!-- The window that shows another PC's screen, and what feeds it. Used by Floo.exe. -->
   <PropertyGroup>
     <RootNamespace>Floo.Remote</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

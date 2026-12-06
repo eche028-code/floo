@@ -226,14 +226,6 @@ Commands that talk to the service need administrator rights and ask for them the
 | `floo-host uninstall` | Remove Floo from this PC |
 | `floo-host run` | Share this PC without the service, while the window stays open |
 | `Floo` | The address book window |
-| `floo-viewer` | The same list as a text menu |
-| `floo-viewer connect <pc>` | Open a PC's screen directly, by name or Tailscale address |
-| `floo-viewer connect <pc> --view-only` | Watch without sending input |
-| `floo-viewer connect <pc> --no-clipboard` | Keep clipboards separate |
-| `floo-viewer connect <pc> --take-over` | Connect even if another PC is using it; that PC is disconnected |
-| `floo-viewer ping <pc>` | Measure the round trip |
-| `floo-viewer watch <pc>` | Receive the screen without showing it, and print speeds |
-| `floo-viewer list` | Show the PCs this one may connect to |
 
 `floo-host run` needs no install and no administrator rights, but you add the firewall rule
 yourself, and it cannot show the login screen, the lock screen, UAC prompts or administrator
@@ -252,15 +244,12 @@ dotnet build Floo.slnx
 dotnet test Floo.slnx
 ```
 
-To make `publish\FlooInstall.exe`, publish the three programs into `build\app`, then build
-the installer, which packs that folder inside itself:
+To make `publish\FlooInstall.exe`, publish the two programs into an empty `build\app`, then
+build the installer, which packs that folder inside itself. Delete `build\app` first if it is
+there: anything left in it from an earlier build would be installed too.
 
 ```powershell
 dotnet publish src/Floo.Host -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
-```
-
-```powershell
-dotnet publish src/Floo.Viewer -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
 ```
 
 ```powershell
@@ -405,9 +394,8 @@ release signed with the old key, then sign with the new one.
   Windows (`Installer.cs`), installing updates (`UpdateServer.cs`), the admin panel's pipe
   (`AccessServer.cs`) and the doctor.
 - `src/Floo.Remote` the window that shows another PC's screen, its decoding, keyboard and mouse
-  capture, and `RemoteConnection`, which opens a session. Shared by both programs below.
+  capture, and `RemoteConnection`, which opens a session.
 - `src/Floo.App` `Floo.exe`: the address book, the admin panel and its password window.
-- `src/Floo.Viewer` the `floo-viewer` command: text menu, list, connect, ping and watch.
 - `src/Floo.Setup` `FlooInstall.exe`: carries the other programs, unpacks them, and swaps
   them in place of an older version (`FileSwap.cs`).
 - `tools/Floo.Release` the release key and signing; `tools/release.ps1` publishes a release.

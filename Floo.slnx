@@ -7,7 +7,6 @@
     <Project Path="src/Floo.Media/Floo.Media.csproj" />
     <Project Path="src/Floo.Remote/Floo.Remote.csproj" />
     <Project Path="src/Floo.Setup/Floo.Setup.csproj" />
-    <Project Path="src/Floo.Viewer/Floo.Viewer.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Floo.Release/Floo.Release.csproj" />

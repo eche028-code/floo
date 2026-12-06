@@ -44,7 +44,7 @@ internal static partial class Program
         if (args.Length > 0)
         {
             MessageBox.Show(
-                "Floo.exe opens the list of your PCs and takes no options. For commands, use floo-viewer and floo-host.",
+                "Floo.exe opens the list of your PCs and takes no options. For commands, use floo-host.",
                 "Floo",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);

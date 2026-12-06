@@ -1,11 +1,12 @@
 namespace Floo.Core.Net;
 
 /// <summary>
-/// Floo connects this PC to one other PC at a time. Whatever opens a session (the address
-/// book, or a "floo-viewer connect" command) holds this for as long as the session lasts.
+/// Floo connects this PC to one other PC at a time. The address book holds this for as long
+/// as a session lasts.
 ///
-/// It is a named Windows semaphore, so it works across programs and is let go automatically
-/// if the program holding it ends without tidying up.
+/// It is a named Windows semaphore in the global namespace, so it holds across processes,
+/// including the Floo windows of other signed-in users, and is let go automatically if the
+/// process holding it ends without tidying up.
 /// </summary>
 public sealed class OutgoingSessionLock : IDisposable
 {
