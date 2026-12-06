@@ -22,7 +22,7 @@ for your Windows account only.
 | 3 Always on | Installer, Windows service, login screen, survives restart | Running as a service that another PC connects to; upgrading in place works; restart, login screen and uninstalling pending |
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.4 is released on GitHub; no PC has updated with the button yet |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.4 is released on GitHub; the Windows 11 PC updated itself to it with the button. Updating another PC from the address book is untried |
 | 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; reconnect and tray status not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
@@ -31,9 +31,8 @@ service again if it stays stopped. 0.6.3 opens the remote screen full screen. 0.
 PC in the address book carry a caption of your own.
 
 0.6.4 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.4. Its 226 tests
-pass on the Windows 11 PC; no PC runs it yet. The release key is now on two PCs, so either can
-make releases. The Windows 11 PC runs 0.6.3
-(https://github.com/eche028-code/floo/releases/tag/v0.6.3). Both PCs ran 0.6.2
+pass on the Windows 11 PC, which runs it: it updated itself from 0.6.3 with the Update button.
+The release key is now on two PCs, so either can make releases. Both PCs ran 0.6.2
 (https://github.com/eche028-code/floo/releases/tag/v0.6.2), whose tests pass on a Windows 10
 PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
 - The Windows 10 PC, asked from the Windows 11 PC's address book, answers that it already
@@ -43,15 +42,14 @@ PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
 
 Still open:
 
-- **Updating with the button is untried on a real PC.** Running `FlooInstall.exe --update` by
-  hand upgraded two PCs in place, one from an earlier build to 0.6.1 and one from 0.5.0 to
-  0.6.2. Each time it stopped the service, swapped the files, kept the firewall rule, the
-  Ctrl+Alt+Del setting and any access settings, and started the service again. The pieces of
-  the button's way are tested on their own: the signature and download checks, a PC asking
-  another to update over a real loopback connection, and the file swap, including its
-  roll-back. Between two real PCs, "Update Floo on..." in the address book reaches the other
-  PC, whose service reads GitHub's newest release and answers. The rest (download, installer,
-  window reopening) is first tried by updating a PC from 0.6.2 to 0.6.3.
+- **Updating another PC with the button is untried.** Updating a PC itself works: on the
+  Windows 11 PC, "Check for updates" found 0.6.4, and Update downloaded it, checked its
+  signature, installed it and reopened Floo, which said it now had 0.6.4 (it had 0.6.3). The
+  service and both programs are 0.6.4 afterwards. Running `FlooInstall.exe --update` by hand
+  had earlier upgraded two PCs in place, keeping the firewall rule, the Ctrl+Alt+Del setting
+  and any access settings. Between two real PCs, "Update Floo on..." in the address book
+  reaches the other PC, whose service reads GitHub's newest release and answers; that PC
+  downloading and installing it is not yet seen.
 - **Phase 3 is proven only in part.** On the PC where it was first installed, confirmed partly
   with `floo-host doctor`: the "Floo Host" service runs as SYSTEM, starts with Windows and
   restarts itself if it fails; it starts the agent in the signed-in session, and the agent
