@@ -25,15 +25,19 @@ internal sealed class PcRow : TableLayoutPanel
 {
     private readonly StatusDot _dot = new();
     private readonly Label _name = new();
+    private readonly Label _caption = new();
     private readonly Label _detail = new();
     private readonly Button _primary = new();
     private readonly Button _more = new();
     private readonly Action<PcRow> _onPrimary;
+    private readonly Func<int, int> _px;
+    private int _listWidth;
 
     public PcRow(AddressBookEntry entry, Func<int, int> px, Action<PcRow> onPrimary, Action<PcRow, Control> onMore)
     {
         Entry = entry;
         _onPrimary = onPrimary;
+        _px = px;
 
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -59,10 +63,31 @@ internal sealed class PcRow : TableLayoutPanel
         _name.Margin = Padding.Empty;
         _name.UseMnemonic = false;
 
+        // The person's own caption, on the name's line; cut short with "..." when space runs out.
+        _caption.AutoSize = false;
+        _caption.AutoEllipsis = true;
+        _caption.Font = Theme.Caption;
+        _caption.ForeColor = Theme.Accent;
+        _caption.Margin = new Padding(px(8), 0, 0, 0);
+        _caption.UseMnemonic = false;
+        _caption.Visible = false;
+
         _detail.AutoSize = true;
         _detail.ForeColor = Theme.Muted;
         _detail.Margin = new Padding(0, px(2), 0, 0);
         _detail.UseMnemonic = false;
+
+        var nameLine = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = Padding.Empty,
+            BackColor = Theme.Window,
+        };
+        nameLine.Controls.Add(_name);
+        nameLine.Controls.Add(_caption);
 
         var text = new FlowLayoutPanel
         {
@@ -74,7 +99,7 @@ internal sealed class PcRow : TableLayoutPanel
             Margin = Padding.Empty,
             BackColor = Theme.Window,
         };
-        text.Controls.Add(_name);
+        text.Controls.Add(nameLine);
         text.Controls.Add(_detail);
 
         _primary.AutoSize = true;
@@ -99,7 +124,7 @@ internal sealed class PcRow : TableLayoutPanel
         Controls.Add(_primary, 2, 0);
         Controls.Add(_more, 3, 0);
 
-        foreach (var control in new Control[] { this, text, _name, _detail, _dot })
+        foreach (var control in new Control[] { this, text, nameLine, _name, _caption, _detail, _dot })
         {
             control.DoubleClick += (_, _) =>
             {
@@ -123,6 +148,14 @@ internal sealed class PcRow : TableLayoutPanel
         Entry = entry;
         State = state;
         _name.Text = entry.Name;
+        if (_caption.Text != (entry.Caption ?? string.Empty))
+        {
+            _caption.Text = entry.Caption ?? string.Empty;
+            _caption.Visible = entry.Caption is not null;
+            _more.AccessibleName = entry.Caption is null ? $"More for {entry.Name}" : $"More for {entry.Name}, {entry.Caption}";
+        }
+
+        FitCaption();
 
         var where = entry.Address;
         var presence = entry.Presence == Presence.Online ? "Online" : "Offline";
@@ -157,6 +190,39 @@ internal sealed class PcRow : TableLayoutPanel
         }
 
         _more.Enabled = state is RowState.Idle or RowState.Connected;
+    }
+
+    /// <summary>
+    /// Keeps the caption within the width the list gives the row, so a long caption is cut
+    /// short (its full text in a tooltip) rather than pushing the buttons out of sight.
+    /// </summary>
+    public void FitWidth(int listWidth)
+    {
+        _listWidth = listWidth;
+        FitCaption();
+    }
+
+    private void FitCaption()
+    {
+        if (_listWidth <= 0 || !_caption.Visible)
+        {
+            return;
+        }
+
+        var used = Padding.Horizontal
+                   + _dot.Width + _dot.Margin.Horizontal
+                   + _name.PreferredWidth + _name.Margin.Horizontal
+                   + _caption.Margin.Horizontal
+                   + Math.Max(_primary.PreferredSize.Width, _primary.MinimumSize.Width) + _primary.Margin.Horizontal
+                   + _more.Width + _more.Margin.Horizontal
+                   + _px(8);
+        var room = Math.Max(_px(40), _listWidth - used);
+        var whole = TextRenderer.MeasureText(_caption.Text, _caption.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        var size = new Size(Math.Min(whole.Width + _px(2), room), whole.Height);
+        if (_caption.Size != size)
+        {
+            _caption.Size = size;
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)

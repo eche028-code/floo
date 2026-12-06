@@ -14,7 +14,8 @@ public enum Presence
 /// Whether Floo answered on it when last checked: true, false, or null while nobody has looked
 /// (or it is offline).
 /// </param>
-public sealed record AddressBookEntry(TailnetDevice Device, bool? HasFloo)
+/// <param name="Caption">The person's own note for this PC, shown next to its name, or null.</param>
+public sealed record AddressBookEntry(TailnetDevice Device, bool? HasFloo, string? Caption = null)
 {
     public string Name => Device.Name;
 
@@ -48,10 +49,12 @@ public sealed record AddressBookView(
 public static class AddressBook
 {
     /// <param name="hasFloo">What the last check found, by <see cref="AddressBookEntry.Key"/>.</param>
+    /// <param name="captions">The person's captions, by <see cref="AddressBookEntry.Key"/>.</param>
     public static AddressBookView Build(
         TailnetSnapshot? tailnet,
         AccessSettings settings,
-        IReadOnlyDictionary<string, bool>? hasFloo = null)
+        IReadOnlyDictionary<string, bool>? hasFloo = null,
+        IReadOnlyDictionary<string, string>? captions = null)
     {
         if (tailnet is not { Running: true })
         {
@@ -62,7 +65,14 @@ public static class AddressBook
         var allowed = AccessRules.Reachable(settings, tailnet)
             .OrderByDescending(d => d.Online)
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(d => new AddressBookEntry(d, hasFloo is not null && hasFloo.TryGetValue(AddressBookEntry.KeyOf(d), out var found) ? found : null))
+            .Select(d =>
+            {
+                var key = AddressBookEntry.KeyOf(d);
+                return new AddressBookEntry(
+                    d,
+                    hasFloo is not null && hasFloo.TryGetValue(key, out var found) ? found : null,
+                    captions is not null && captions.TryGetValue(key, out var caption) ? caption : null);
+            })
             .ToList();
 
         return new AddressBookView(allowed, pcs.Count - allowed.Count, tailnet.Self, TailnetKnown: true);

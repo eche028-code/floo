@@ -37,6 +37,7 @@ internal sealed partial class AddressBookForm : Form
     private readonly List<PcRow> _rows = [];
     private readonly WinFormsTimer _refreshTimer = new() { Interval = RefreshSeconds * 1000 };
     private readonly ToolTip _tips = new();
+    private readonly PcCaptions _captions = PcCaptions.Open(Floo.Core.AppPaths.DataDirectory("viewer"));
 
     private AddressBookView? _view;
     private TailnetSnapshot? _tailnet;
@@ -272,7 +273,7 @@ internal sealed partial class AddressBookForm : Form
     private void Rebuild()
     {
         // Without the service (Floo not installed here), nothing limits where this PC connects.
-        _view = AddressBook.Build(_tailnet, _access?.Settings ?? new AccessSettings(), _hasFloo);
+        _view = AddressBook.Build(_tailnet, _access?.Settings ?? new AccessSettings(), _hasFloo, _captions.All);
         Render();
     }
 
@@ -448,6 +449,11 @@ internal sealed partial class AddressBookForm : Form
                 label.MaximumSize = new Size(width, 0);
             }
         }
+
+        foreach (var row in _rows)
+        {
+            row.FitWidth(_list.ClientSize.Width);
+        }
     }
 
     private void UpdateRowStates()
@@ -501,8 +507,45 @@ internal sealed partial class AddressBookForm : Form
 
         var update = menu.Items.Add($"Update Floo on {entry.Name}", null, (_, _) => _ = UpdateOtherPcAsync(entry));
         update.Enabled = row.State != RowState.Connecting;
+
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(entry.Caption is null ? "Add caption..." : "Edit caption...", null, (_, _) => EditCaption(entry));
+        if (entry.Caption is not null)
+        {
+            menu.Items.Add("Remove caption", null, (_, _) => SaveCaption(entry, null));
+        }
+
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    // ----- Captions -----
+
+    private void EditCaption(AddressBookEntry entry)
+    {
+        using var dialog = new CaptionDialog(entry.Name, entry.Caption);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            SaveCaption(entry, dialog.Caption);
+        }
+    }
+
+    private void SaveCaption(AddressBookEntry entry, string? caption)
+    {
+        try
+        {
+            _captions.Set(entry.Key, caption);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ShowBanner(BannerKind.Error, $"The caption for {entry.Name} could not be saved: {e.Message}");
+            return;
+        }
+
+        if (!IsDisposed)
+        {
+            Rebuild();
+        }
     }
 
     // ----- Connecting, one PC at a time -----

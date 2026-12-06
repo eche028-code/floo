@@ -21,6 +21,7 @@ internal static class Theme
     public static readonly Font Title = new("Segoe UI Semibold", 16f);
     public static readonly Font Heading = new("Segoe UI Semibold", 11f);
     public static readonly Font Name = new("Segoe UI Semibold", 10.5f);
+    public static readonly Font Caption = new("Segoe UI", 10.5f);
     public static readonly Font Section = new("Segoe UI Semibold", 8.25f);
     public static readonly Font Code = new("Consolas", 18f, FontStyle.Bold);
     public static readonly Font CodeInput = new("Consolas", 11f);

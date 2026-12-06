@@ -8,7 +8,9 @@ Opening Floo shows an address book of your Windows PCs on Tailscale: which are o
 run Floo, and a Connect button for each. There is no pairing: Tailscale already knows which
 devices are yours. Each PC's password-protected admin panel decides which of your PCs may
 connect to it and which it may connect to; out of the box, all of them. Any of your PCs can
-connect to any other, one at a time.
+connect to any other, one at a time. Each PC can carry a caption of your own, such as where
+it is or who uses it, shown next to its name; captions are kept on the PC you add them on,
+for your Windows account only.
 
 ## Status
 
@@ -403,7 +405,8 @@ release signed with the old key, then sign with the new one.
   service desk (`Security/`), connection and session logic for both sides (`Net/`), and
   clipboard sharing rules (`Clipboard/`). The frame format is documented in
   `Wire/Protocol.cs`. `Net/` also holds the access rules (`ViewerAccess.cs`), what the address
-  book is built from (the Tailscale device list, the Floo check, the one-session lock), and the
+  book is built from (the Tailscale device list, the Floo check, the one-session lock, the
+  captions in `PcCaptions.cs`), and the
   local pipes to the host and the service on the same PC. `Update/` checks and downloads signed releases, and asks the
   service on the same PC to install one.
 - `src/Floo.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`), pixel
