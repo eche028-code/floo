@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using Floo.Core.Net;
 using Floo.Core.Security;
+using Floo.Core.Update;
 
 namespace Floo.Tests;
 
@@ -217,7 +218,10 @@ public class PairingAndSessionTests
         private readonly CancellationTokenSource _stop = new();
         private Task _running = Task.CompletedTask;
 
-        private TestHost(string name, Func<HostSessionContext, IHostSession>? sessionFactory)
+        private TestHost(
+            string name,
+            Func<HostSessionContext, IHostSession>? sessionFactory,
+            Func<string, CancellationToken, Task<UpdateAnswer>>? update)
         {
             Name = name;
             Identity = DeviceIdentity.LoadOrCreate(_directory.Path, "host");
@@ -227,6 +231,7 @@ public class PairingAndSessionTests
             {
                 WrongCodeDelay = TimeSpan.Zero,
                 SessionFactory = sessionFactory,
+                UpdateRequested = update,
             };
         }
 
@@ -244,9 +249,12 @@ public class PairingAndSessionTests
 
         public ConcurrentQueue<string> Log { get; } = new();
 
-        public static TestHost Start(string name, Func<HostSessionContext, IHostSession>? sessionFactory = null)
+        public static TestHost Start(
+            string name,
+            Func<HostSessionContext, IHostSession>? sessionFactory = null,
+            Func<string, CancellationToken, Task<UpdateAnswer>>? update = null)
         {
-            var host = new TestHost(name, sessionFactory);
+            var host = new TestHost(name, sessionFactory, update);
             host.EndPoint = host.Listener.Start(new IPEndPoint(IPAddress.Loopback, 0));
             host._running = host.Listener.RunAsync(host._stop.Token);
             return host;

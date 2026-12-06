@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using Floo.Core;
 using Floo.Core.Net;
 using Floo.Core.Security;
+using Floo.Core.Update;
 using Floo.Core.Wire;
 
 namespace Floo.Host;
@@ -125,6 +126,11 @@ internal sealed class HostRuntime : IDisposable
                 var listener = new HostListener(_identity, _viewers, Name, _log)
                 {
                     SessionFactory = context => new DesktopSession(context, _policy),
+
+                    // Only the installed service can update Floo; a host run by hand says so instead.
+                    UpdateRequested = _options.UnderService
+                        ? (viewer, ct) => LocalUpdate.RequestAsync($"\"{viewer}\", over Floo", progress: null, ct)
+                        : null,
                 };
 
                 try
@@ -320,6 +326,14 @@ internal sealed class HostRuntime : IDisposable
 
                     case "STOP":
                         _log("stopping at the request of a local command");
+                        if (parts.Length >= 2)
+                        {
+                            lock (_gate)
+                            {
+                                _listener?.EndScreenSession(parts[1]);
+                            }
+                        }
+
                         await writer.WriteLineAsync("OK").ConfigureAwait(false);
                         _stopRequested.TrySetResult();
                         break;

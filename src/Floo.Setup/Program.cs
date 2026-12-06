@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Text;
 
 return Setup.Run(args);
 
@@ -10,7 +11,11 @@ return Setup.Run(args);
 /// service, the firewall rule, the Installed apps entry and the Start Menu entries.
 ///
 /// Double-clicked, it explains what it will do, asks one question and waits for a yes.
-/// With --quiet it asks nothing, for running from a script.
+/// With --quiet it asks nothing, for running from a script. With --update, as Floo's own
+/// service runs it, it also keeps every setting of the copy it replaces.
+///
+/// The new files are unpacked beside the old ones first and swapped in only once they are
+/// all there; if anything fails, the old files go back and the old service starts again.
 /// </summary>
 internal static class Setup
 {
@@ -19,18 +24,28 @@ internal static class Setup
 
     private const string Usage = """
         FlooInstall.exe [--quiet] [--allow-from <ip>[,<ip>...]] [--view-only] [--no-clipboard] [--no-sas]
+        FlooInstall.exe --update [--log <file>]
 
           --quiet          Ask nothing and do not wait at the end.
           --allow-from     Limit the firewall rule to these addresses. Default: the whole Tailscale range.
           --view-only      Viewers can watch this PC but not control it.
           --no-clipboard   Do not share the clipboard.
           --no-sas         Do not change the Windows setting that lets a service press Ctrl+Alt+Del.
+          --update         Replace the installed copy and keep all its settings. Implies --quiet.
+          --log            Also write everything shown to this file.
         """;
 
     private sealed class SetupException(string message) : Exception(message);
 
     private sealed record Options(
-        bool Quiet, string? AllowFrom, bool ViewOnly, bool NoClipboard, bool NoSas, string? ExtractOnly);
+        bool Quiet,
+        string? AllowFrom,
+        bool ViewOnly,
+        bool NoClipboard,
+        bool NoSas,
+        string? ExtractOnly,
+        bool Update = false,
+        string? Log = null);
 
     public static int Run(string[] args)
     {
@@ -61,32 +76,24 @@ internal static class Setup
             return 0;
         }
 
+        using var log = options.Log is { } logPath ? OpenLog(logPath) : null;
+        var quiet = options.Quiet || options.Update;
         var version = typeof(Setup).Assembly.GetName().Version?.ToString(3) ?? "?";
         var target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Floo");
         TrySetTitle($"Floo {version} setup");
 
         var code = 1;
+        string? failure = null;
         try
         {
-            Console.WriteLine($"Floo {version} setup");
+            Console.WriteLine($"Floo {version} setup{(options.Update ? ", updating the installed copy" : string.Empty)}");
             Console.WriteLine();
-            Console.WriteLine("Floo lets you see and control this PC from your other paired PCs, and them from this one.");
-            Console.WriteLine("Setup will:");
-            Console.WriteLine($"  - copy the program to {target}");
-            Console.WriteLine("  - add a Windows service, \"Floo Host\", that starts with Windows so this PC can be reached");
-            Console.WriteLine("    even before anyone signs in");
-            Console.WriteLine("  - add one firewall rule for incoming connections on TCP port 38417");
-            if (!options.NoSas)
+            if (!options.Update)
             {
-                Console.WriteLine("  - let that service press Ctrl+Alt+Del when you ask it to from another PC");
+                Introduce(target, options);
             }
 
-            Console.WriteLine("  - list Floo under Settings > Apps > Installed apps, and in the Start Menu");
-            Console.WriteLine();
-            Console.WriteLine("Nobody can connect until you pair another PC with this one afterwards.");
-            Console.WriteLine();
-
-            if (!options.Quiet)
+            if (!quiet)
             {
                 if (options.AllowFrom is null)
                 {
@@ -104,23 +111,68 @@ internal static class Setup
                 Console.WriteLine();
             }
 
-            Step("Stopping a running copy", StopService);
-            Step($"Copying files to {target}", () =>
+            var staging = target + ".new";
+            Step("Unpacking the new files", () =>
             {
-                Clean(target);
-                return $"{Extract(payload, target)} files";
+                staging = FileSwap.FreshFolder(staging);
+                return $"{Extract(payload, staging)} files";
             });
 
-            code = Register(target, options);
+            var hadService = Run("sc.exe", $"query {ServiceId}").Code == 0;
+            Step("Stopping a running copy", StopService);
+
+            string backup;
+            try
+            {
+                backup = string.Empty;
+                Step($"Putting them in {target}", () =>
+                {
+                    backup = FileSwap.Replace(target, staging, KeptFile);
+                    return "done";
+                });
+            }
+            catch (SwapException e)
+            {
+                FileSwap.Discard(staging);
+                throw new SetupException(e.Message + (hadService ? Restart() : string.Empty));
+            }
+
+            code = Register(target, options, log is not null);
+            if (code != 0 && hadService)
+            {
+                // Better a running service with the new files than none at all; the log says what failed.
+                Run("sc.exe", $"start {ServiceId}");
+            }
+
+            Step("Removing the previous version's files", () => FileSwap.Discard(backup));
+            FileSwap.Discard(staging);
+            if (code != 0)
+            {
+                failure = $"the last step ended with code {code}";
+            }
         }
         catch (SetupException e)
         {
+            failure = e.Message;
             Console.Error.WriteLine();
             Console.Error.WriteLine(e.Message);
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            failure = e.Message;
+            Console.Error.WriteLine();
+            Console.Error.WriteLine($"Setup failed: {e.Message}");
+        }
         finally
         {
-            if (!options.Quiet)
+            // One line Floo's update service reads back to tell whoever asked how it went.
+            if (log is not null)
+            {
+                Console.WriteLine();
+                Console.WriteLine(failure is null ? $"RESULT\tok\t{version}" : $"RESULT\tfailed\t{failure.ReplaceLineEndings(" ")}");
+            }
+
+            if (!quiet)
             {
                 Console.WriteLine();
                 Console.Write("Press Enter to close this window.");
@@ -131,6 +183,31 @@ internal static class Setup
         return code;
     }
 
+    private static void Introduce(string target, Options options)
+    {
+        Console.WriteLine("Floo lets you see and control this PC from your other paired PCs, and them from this one.");
+        Console.WriteLine("Setup will:");
+        Console.WriteLine($"  - copy the program to {target}");
+        Console.WriteLine("  - add a Windows service, \"Floo Host\", that starts with Windows so this PC can be reached");
+        Console.WriteLine("    even before anyone signs in, and installs Floo updates when you ask for them");
+        Console.WriteLine("  - add one firewall rule for incoming connections on TCP port 38417");
+        if (!options.NoSas)
+        {
+            Console.WriteLine("  - let that service press Ctrl+Alt+Del when you ask it to from another PC");
+        }
+
+        Console.WriteLine("  - list Floo under Settings > Apps > Installed apps, and in the Start Menu");
+        Console.WriteLine();
+        Console.WriteLine("Nobody can connect until you pair another PC with this one afterwards.");
+        Console.WriteLine();
+    }
+
+    /// <summary>Starts the old service again after a failed swap, and says so for the message.</summary>
+    private static string Restart() =>
+        Run("sc.exe", $"start {ServiceId}").Code == 0
+            ? " The previous version is running again."
+            : " The previous version could not be started again; run FlooInstall.exe to repair it.";
+
     private static Options Parse(string[] args)
     {
         var options = new Options(false, null, false, false, false, null);
@@ -140,6 +217,12 @@ internal static class Setup
             {
                 case "--quiet":
                     options = options with { Quiet = true };
+                    break;
+                case "--update":
+                    options = options with { Update = true };
+                    break;
+                case "--log" when i + 1 < args.Length:
+                    options = options with { Log = args[++i] };
                     break;
                 case "--view-only":
                     options = options with { ViewOnly = true };
@@ -159,6 +242,11 @@ internal static class Setup
                 default:
                     throw new SetupException($"Unknown option \"{args[i]}\".");
             }
+        }
+
+        if (options.Update && (options.AllowFrom is not null || options.ViewOnly || options.NoClipboard || options.NoSas))
+        {
+            throw new SetupException("--update keeps the installed settings, so it takes no other settings.");
         }
 
         return options;
@@ -220,37 +308,11 @@ internal static class Setup
         throw new SetupException("The Floo service did not stop within 20 seconds. Restart the PC and run setup again.");
     }
 
-    /// <summary>Removes the previous version's files so none linger, keeping the installer's own note.</summary>
-    private static void Clean(string target)
-    {
-        if (!Directory.Exists(target))
-        {
-            return;
-        }
-
-        foreach (var file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories))
-        {
-            if (Path.GetFileName(file).Equals(KeptFile, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            try
-            {
-                File.Delete(file);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                throw new SetupException(
-                    $"Could not replace {Path.GetFileName(file)} because it is in use. Close any open Floo windows and run setup again.");
-            }
-        }
-    }
-
     private static int Extract(Stream payload, string target)
     {
         var root = Path.GetFullPath(target);
         Directory.CreateDirectory(root);
+        payload.Position = 0;
         using var archive = new ZipArchive(payload, ZipArchiveMode.Read, leaveOpen: true);
         var count = 0;
         foreach (var entry in archive.Entries)
@@ -285,11 +347,16 @@ internal static class Setup
         return count;
     }
 
-    /// <summary>Hands over to the unpacked program, which prints its own steps into this window.</summary>
-    private static int Register(string target, Options options)
+    /// <summary>Hands over to the unpacked program, which prints its own steps into this window (and the log).</summary>
+    private static int Register(string target, Options options, bool logging)
     {
         var start = new ProcessStartInfo(Path.Combine(target, "floo-host.exe")) { UseShellExecute = false };
         start.ArgumentList.Add("register");
+        if (options.Update)
+        {
+            start.ArgumentList.Add("--keep-settings");
+        }
+
         if (options.AllowFrom is { } addresses)
         {
             start.ArgumentList.Add("--allow-from");
@@ -311,15 +378,91 @@ internal static class Setup
             start.ArgumentList.Add("--no-sas");
         }
 
+        if (logging)
+        {
+            // Its output goes through this program, so that the log gets it too.
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            start.CreateNoWindow = true;
+        }
+
         try
         {
             using var process = Process.Start(start) ?? throw new SetupException("Could not start the unpacked program.");
+            if (logging)
+            {
+                process.OutputDataReceived += (_, e) => Forward(e.Data, Console.Out);
+                process.ErrorDataReceived += (_, e) => Forward(e.Data, Console.Error);
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+            }
+
             process.WaitForExit();
             return process.ExitCode;
         }
         catch (System.ComponentModel.Win32Exception e)
         {
             throw new SetupException($"Could not start the unpacked program: {e.Message}");
+        }
+
+        static void Forward(string? line, TextWriter to)
+        {
+            if (line is not null)
+            {
+                to.WriteLine(line);
+            }
+        }
+    }
+
+    /// <summary>Copies everything written to the console into <paramref name="path"/> as well, appending.</summary>
+    private static StreamWriter OpenLog(string path)
+    {
+        var file = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read), new UTF8Encoding(false))
+        {
+            AutoFlush = true,
+        };
+        Console.SetOut(TextWriter.Synchronized(new Tee(Console.Out, file)));
+        Console.SetError(TextWriter.Synchronized(new Tee(Console.Error, file)));
+        return file;
+    }
+
+    private sealed class Tee(TextWriter console, TextWriter file) : TextWriter
+    {
+        public override Encoding Encoding => console.Encoding;
+
+        public override void Write(char value)
+        {
+            Both(w => w.Write(value));
+        }
+
+        public override void Write(string? value)
+        {
+            Both(w => w.Write(value));
+        }
+
+        public override void WriteLine(string? value)
+        {
+            Both(w => w.WriteLine(value));
+        }
+
+        public override void Flush()
+        {
+            Both(w => w.Flush());
+        }
+
+        private void Both(Action<TextWriter> write)
+        {
+            foreach (var writer in new[] { console, file })
+            {
+                try
+                {
+                    write(writer);
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException)
+                {
+                    // No console when run by the service, or the log went away: the other still gets it.
+                }
+            }
         }
     }
 
@@ -352,7 +495,7 @@ internal static class Setup
         {
             Console.WriteLine(action());
         }
-        catch (SetupException)
+        catch (Exception e) when (e is SetupException or SwapException)
         {
             Console.WriteLine("FAILED");
             throw;

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    floo-release: signs Floo releases. Used on the PC that builds them, never shipped.
+    tools\release.ps1 runs it; the README's "Releasing" section explains the steps.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>floo-release</AssemblyName>
+    <RootNamespace>Floo.Release</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Floo.Core\Floo.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -12,11 +12,16 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>FlooInstall</AssemblyName>
     <RootNamespace>Floo.Setup</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- The manifest makes Windows ask for administrator rights as the installer starts. -->
     <ApplicationManifest Condition="'$(FlooNoElevate)' != 'true'">app.manifest</ApplicationManifest>
     <PayloadDirectory>$(MSBuildProjectDirectory)\..\..\build\app\</PayloadDirectory>
     <PayloadZip>$(MSBuildProjectDirectory)\obj\payload.zip</PayloadZip>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Floo.Tests" />
+  </ItemGroup>
 
   <Target Name="PackPayload" BeforeTargets="BeforeBuild" Condition="'$(PackPayload)' == 'true'">
     <Error Condition="!Exists('$(PayloadDirectory)floo-host.exe') Or !Exists('$(PayloadDirectory)floo-viewer.exe') Or !Exists('$(PayloadDirectory)Floo.exe')"

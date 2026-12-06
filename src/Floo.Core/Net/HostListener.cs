@@ -4,6 +4,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using Floo.Core.Security;
+using Floo.Core.Update;
 using Floo.Core.Wire;
 
 namespace Floo.Core.Net;
@@ -49,6 +50,16 @@ public sealed class HostListener(
     /// </summary>
     public Func<HostSessionContext, IHostSession>? SessionFactory { get; init; }
 
+    /// <summary>
+    /// Starts an update of Floo on this PC when a paired viewer asks for one, given that viewer's
+    /// name. Without one, such requests are answered with a refusal: only the installed service
+    /// can update Floo.
+    /// </summary>
+    public Func<string, CancellationToken, Task<UpdateAnswer>>? UpdateRequested { get; init; }
+
+    /// <summary>How long an update request may take to answer, looking up the newest release included.</summary>
+    public TimeSpan UpdateAnswerTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>Starts listening and returns the address actually bound.</summary>
     public IPEndPoint Start(IPEndPoint bind)
     {
@@ -83,6 +94,18 @@ public sealed class HostListener(
 
         previous?.Close();
         return window;
+    }
+
+    /// <summary>Ends the session that has the screen, if any, telling its viewer <paramref name="reason"/>.</summary>
+    public void EndScreenSession(string reason)
+    {
+        Occupant? holder;
+        lock (_gate)
+        {
+            holder = _screen;
+        }
+
+        holder?.Close(reason);
     }
 
     /// <summary>Accepts connections until cancelled or disposed.</summary>
@@ -207,6 +230,14 @@ public sealed class HostListener(
                 if (first.Channel != Channel.Control || first.Type != (byte)ControlType.Hello)
                 {
                     throw new ProtocolException("The first message was not a hello.");
+                }
+
+                // Answered before the version check: any Floo may ask any other to catch up.
+                if (UpdateRequest.Is(first.Payload.Span))
+                {
+                    var request = UpdateRequest.Decode(first.Payload.Span);
+                    await AnswerUpdateRequestAsync(connection, link.PeerKeyHash, request, remote, token).ConfigureAwait(false);
+                    return null;
                 }
 
                 var theirVersion = Hello.ReadVersion(first.Payload.Span);
@@ -458,6 +489,76 @@ public sealed class HostListener(
 
     private static bool SameViewer(PeerRecord a, PeerRecord b) =>
         string.Equals(a.KeyHash, b.KeyHash, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A paired PC wants this one to update Floo. It is refused while a different PC is using
+    /// the screen, unless it asks to take over, because updating restarts Floo and ends that
+    /// session. The newest release itself is looked up by the service, from GitHub: the asker
+    /// cannot choose what gets installed.
+    /// </summary>
+    private async Task AnswerUpdateRequestAsync(
+        FrameConnection connection, byte[] peerKeyHash, UpdateRequest request, string remote, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(UpdateAnswerTimeout);
+        var ct = deadline.Token;
+
+        var viewer = viewers.FindByKey(peerKeyHash);
+        if (viewer is null)
+        {
+            await ReplyAsync(UpdateReplyStatus.NotPaired, string.Empty).ConfigureAwait(false);
+            log($"{remote}: update request refused, \"{request.DeviceName}\" is not a paired device");
+            return;
+        }
+
+        Occupant? holder;
+        lock (_gate)
+        {
+            holder = _screen;
+        }
+
+        if (holder is not null && !SameViewer(holder.Viewer, viewer) && !request.TakeOver)
+        {
+            await ReplyAsync(UpdateReplyStatus.Busy, holder.Viewer.Name).ConfigureAwait(false);
+            log($"{remote}: \"{viewer.Name}\" asked for an update, not started because \"{holder.Viewer.Name}\" is using the screen");
+            return;
+        }
+
+        if (UpdateRequested is not { } update)
+        {
+            await ReplyAsync(
+                UpdateReplyStatus.NotUpdated,
+                "Floo runs there as an app rather than as the installed service, so it cannot update itself.").ConfigureAwait(false);
+            return;
+        }
+
+        log($"{remote}: \"{viewer.Name}\" asked this PC to update Floo");
+        UpdateAnswer answer;
+        try
+        {
+            answer = await update(viewer.Name, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            answer = UpdateAnswer.Fail("Floo's update service there did not answer in time.");
+        }
+
+        var (status, detail) = answer.State switch
+        {
+            UpdateState.Started or UpdateState.Installing => (UpdateReplyStatus.Started, $"{answer.From} to {answer.To}"),
+            UpdateState.AlreadyUpdating => (UpdateReplyStatus.Started, $"already updating to {answer.To}"),
+            UpdateState.UpToDate => (UpdateReplyStatus.UpToDate, answer.From),
+            _ => (UpdateReplyStatus.NotUpdated, answer.Detail),
+        };
+        log($"{remote}: update for \"{viewer.Name}\": {answer.State}{(detail.Length > 0 ? $" ({detail})" : string.Empty)}");
+        await ReplyAsync(status, detail).ConfigureAwait(false);
+
+        ValueTask ReplyAsync(UpdateReplyStatus replyStatus, string replyDetail) =>
+            connection.WriteControlAsync(
+                ControlType.HelloAck,
+                new UpdateReply(Protocol.Version, replyStatus, deviceName, replyDetail).Encode(),
+                ct);
+    }
 
     private ValueTask AckAsync(FrameConnection connection, HelloStatus status, CancellationToken ct, string detail = "") =>
         connection.WriteControlAsync(

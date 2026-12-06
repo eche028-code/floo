@@ -17,6 +17,7 @@ namespace Floo.Host;
 ///    a different session takes over the screen (after a sign-out, say), the service starts
 ///    a new one in the right place.
 /// 2. It presses Ctrl+Alt+Del when the agent asks. Windows accepts that only from a service.
+/// 3. It installs updates when asked (see <see cref="UpdateServer"/>).
 /// </summary>
 internal sealed partial class HostService : ServiceBase
 {
@@ -29,6 +30,8 @@ internal sealed partial class HostService : ServiceBase
     private readonly SemaphoreSlim _wake = new(0);
     private Task _supervising = Task.CompletedTask;
     private Task _answering = Task.CompletedTask;
+    private Task _updating = Task.CompletedTask;
+    private readonly UpdateServer _updates;
 
     public HostService(string[] agentArguments)
     {
@@ -38,6 +41,7 @@ internal sealed partial class HostService : ServiceBase
         CanStop = true;
         CanShutdown = true;
         CanHandleSessionChangeEvent = true;
+        _updates = new UpdateServer(_log);
     }
 
     protected override void OnStart(string[] args)
@@ -45,6 +49,7 @@ internal sealed partial class HostService : ServiceBase
         _log.Write($"service started (version {AppInfo.Version})");
         _supervising = Task.Run(SuperviseAsync);
         _answering = Task.Run(AnswerAgentAsync);
+        _updating = Task.Run(() => _updates.RunAsync(_stop.Token));
     }
 
     protected override void OnStop() => Shutdown("service stopping");
@@ -63,7 +68,7 @@ internal sealed partial class HostService : ServiceBase
         _stop.Cancel();
         try
         {
-            Task.WaitAll([_supervising, _answering], TimeSpan.FromSeconds(8));
+            Task.WaitAll([_supervising, _answering, _updating], TimeSpan.FromSeconds(8));
         }
         catch (AggregateException)
         {
@@ -149,7 +154,12 @@ internal sealed partial class HostService : ServiceBase
                 return;
             }
 
-            ControlClient.Send("STOP", out _);
+            // During an update, whoever is connected is told why the screen went away.
+            ControlClient.Send(
+                _updates.UpdatingTo is { } version
+                    ? $"STOP\tFloo on this PC is updating to {version}. Connect again in a minute."
+                    : "STOP",
+                out _);
             if (!agent.WaitForExit(3000))
             {
                 _log.Write($"the agent (process {agent.Id}) did not stop when asked; ending it");

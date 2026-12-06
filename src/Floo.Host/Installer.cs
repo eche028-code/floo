@@ -67,7 +67,11 @@ internal static class Installer
         return 1;
     }
 
-    /// <summary>"register": run by FlooInstall.exe once the files are in Program Files.</summary>
+    /// <summary>
+    /// "register": run by FlooInstall.exe once the files are in Program Files. With
+    /// --keep-settings (an update), the service's options, the firewall rule and the
+    /// Ctrl+Alt+Del setting are left exactly as an earlier install made them.
+    /// </summary>
     public static int Register(CommandLine options)
     {
         if (!IsElevated())
@@ -83,6 +87,7 @@ internal static class Installer
             return 1;
         }
 
+        var keep = options.Has("keep-settings");
         var allowFrom = options.Value("allow-from") ?? TailscaleRange;
         foreach (var entry in allowFrom.Split(','))
         {
@@ -122,14 +127,29 @@ internal static class Installer
         Step("Registering the service to start with Windows", () =>
         {
             var command = $"\"{HostProgram}\" service {string.Join(' ', agentFlags)}".TrimEnd();
-            Sc(exists ? "config" : "create", HostService.ServiceId, "binPath=", command, "start=", "auto", "DisplayName=", "Floo Host");
+            if (keep && exists)
+            {
+                // Same program path as before; its options (view-only, port and so on) stay as they were.
+                Sc("config", HostService.ServiceId, "start=", "auto", "DisplayName=", "Floo Host");
+            }
+            else
+            {
+                Sc(exists ? "config" : "create", HostService.ServiceId, "binPath=", command, "start=", "auto", "DisplayName=", "Floo Host");
+            }
+
             Sc("description", HostService.ServiceId, "Lets this PC's owner see and control it from their other paired PCs. Part of Floo.");
             Sc("failure", HostService.ServiceId, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/30000");
             return exists ? "updated" : "created";
         });
 
-        Step($"Allowing TCP port {port} through the firewall from {allowFrom}", () =>
+        var ruleExists = keep && Run("netsh", $"advfirewall firewall show rule name=\"{FirewallRule}\"").Code == 0;
+        Step(ruleExists ? "Keeping the firewall rule" : $"Allowing TCP port {port} through the firewall from {allowFrom}", () =>
         {
+            if (ruleExists)
+            {
+                return "left as it was";
+            }
+
             Run("netsh", $"advfirewall firewall delete rule name=\"{FirewallRule}\"");
             var (code, output) = Run(
                 "netsh",
@@ -138,7 +158,11 @@ internal static class Installer
             return code == 0 ? "rule added" : throw new InvalidOperationException($"netsh said: {output.Trim()}");
         });
 
-        if (options.Has("no-sas"))
+        if (keep)
+        {
+            Console.WriteLine("  Ctrl+Alt+Del setting: left as it was.");
+        }
+        else if (options.Has("no-sas"))
         {
             Console.WriteLine("  Ctrl+Alt+Del: left alone (--no-sas). The viewer will not be able to send it.");
         }
@@ -207,7 +231,7 @@ internal static class Installer
         Console.WriteLine("Next, from the Start Menu:");
         Console.WriteLine("  Floo                    your PCs: connect to one, or let another PC connect to this one");
         Console.WriteLine("  Floo - check this PC    check the settings a restart depends on");
-        if (allowFrom == TailscaleRange)
+        if (allowFrom == TailscaleRange && !ruleExists)
         {
             Console.WriteLine();
             Console.WriteLine("The firewall rule admits every device on your Tailscale network. Only paired devices get further,");

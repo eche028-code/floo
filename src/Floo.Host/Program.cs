@@ -86,7 +86,7 @@ internal static class HostCli
                 "agent" => await AgentAsync(CommandLine.Parse(rest, serving, ["bind", "port"])),
                 "service" => RunService(rest),
                 "install" => Installer.ExplainInstall(),
-                "register" => Installer.Register(CommandLine.Parse(rest, [.. serving, "no-sas"], ["allow-from", "port"])),
+                "register" => Installer.Register(CommandLine.Parse(rest, [.. serving, "no-sas", "keep-settings"], ["allow-from", "port"])),
                 "uninstall" => Installer.Uninstall(_arguments, quiet: rest.Contains("--quiet")),
                 "doctor" => Doctor.Run(),
                 "pair" => Pair(),

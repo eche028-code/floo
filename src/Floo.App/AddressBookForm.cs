@@ -18,7 +18,7 @@ namespace Floo.App;
 /// another PC offers to switch. The same rule holds across programs: a "floo-viewer connect"
 /// in a command window and this window cannot both have a session open.
 /// </summary>
-internal sealed class AddressBookForm : Form
+internal sealed partial class AddressBookForm : Form
 {
     private const int RefreshSeconds = 15;
 
@@ -92,6 +92,7 @@ internal sealed class AddressBookForm : Form
         _thisPc.Text = $"This PC: {DeviceNames.Local}";
         _wrapping.Add(_thisPc);
         header.Controls.Add(_thisPc);
+        header.Controls.Add(BuildVersionLine());
 
         // A strip for what just happened: connected, disconnected and why, a failure.
         _banner.Dock = DockStyle.Top;
@@ -141,13 +142,17 @@ internal sealed class AddressBookForm : Form
         footer.Controls.Add(add);
         footer.Controls.Add(share);
 
-        // Docked in reverse order of adding: footer, header, banner, then the list fills the rest.
+        BuildUpdateStrip();
+
+        // Docked in reverse order of adding: footer, header, updates, banner, then the list fills the rest.
         Controls.Add(_list);
         Controls.Add(_banner);
+        Controls.Add(_updateStrip);
         Controls.Add(header);
         Controls.Add(footer);
 
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
+        _updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync(asked: false);
     }
 
     /// <summary>Brings this window to the front, for when Floo is started a second time.</summary>
@@ -167,6 +172,9 @@ internal sealed class AddressBookForm : Form
         base.OnShown(e);
         _refreshTimer.Start();
         await RefreshAsync();
+        ShowUpdatedNote();
+        _updateTimer.Start();
+        await CheckForUpdatesAsync(asked: false);
     }
 
     protected override async void OnActivated(EventArgs e)
@@ -219,6 +227,8 @@ internal sealed class AddressBookForm : Form
         if (disposing)
         {
             _refreshTimer.Dispose();
+            _updateTimer.Dispose();
+            _http.Dispose();
             _tips.Dispose();
             _sessionLock?.Dispose();
         }
@@ -482,6 +492,12 @@ internal sealed class AddressBookForm : Form
             menu.Items.Add("Watch only (no keyboard or mouse)", null, (_, _) => _ = ConnectAsync(entry, viewOnly: true));
         }
 
+        if (!entry.IsThisPc)
+        {
+            var update = menu.Items.Add($"Update Floo on {entry.Name}", null, (_, _) => _ = UpdateOtherPcAsync(entry));
+            update.Enabled = row.State != RowState.Connecting;
+        }
+
         menu.Items.Add(new ToolStripSeparator());
         var remove = menu.Items.Add("Remove from this list...", null, async (_, _) => await RemoveAsync(entry));
         remove.Enabled = row.State != RowState.Connected;
@@ -592,6 +608,25 @@ internal sealed class AddressBookForm : Form
             ShowBanner(BannerKind.Error, entry.Presence == Presence.Offline
                 ? $"{e.Message} Tailscale says {entry.Name} is offline: is it switched on and connected to Tailscale?"
                 : $"{e.Message} Is Floo installed on {entry.Name}, and is it awake?");
+        }
+        catch (ConnectException e) when (e.Reason == ConnectFailure.VersionMismatch)
+        {
+            if (e.HostIsOlder)
+            {
+                ShowBanner(
+                    BannerKind.Warning,
+                    $"{entry.Name} runs an older Floo than this PC, and the two cannot connect until it is updated.",
+                    dismissable: true,
+                    ($"Update {entry.Name}", () => _ = UpdateOtherPcAsync(entry)));
+            }
+            else
+            {
+                ShowBanner(
+                    BannerKind.Warning,
+                    $"{entry.Name} runs a newer Floo than this PC. Update this PC to connect to it.",
+                    dismissable: true,
+                    ("Update this PC", () => _ = CheckThenUpdateAsync()));
+            }
         }
         catch (ConnectException e)
         {

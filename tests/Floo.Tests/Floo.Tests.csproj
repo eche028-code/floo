@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Floo.Core\Floo.Core.csproj" />
     <ProjectReference Include="..\..\src\Floo.Media\Floo.Media.csproj" />
+    <ProjectReference Include="..\..\src\Floo.Setup\Floo.Setup.csproj" />
   </ItemGroup>
 
 </Project>

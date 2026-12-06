@@ -21,6 +21,9 @@ public enum ConnectFailure
 
     /// <summary>Another viewer is using the host's screen. See <see cref="ConnectException.InUseBy"/>.</summary>
     Busy,
+
+    /// <summary>The host runs a Floo from before 0.5, which cannot be updated from another PC.</summary>
+    UpdateNotSupported,
 }
 
 /// <summary>A connection attempt failed for a reason worth telling the person about.</summary>
@@ -31,6 +34,12 @@ public sealed class ConnectException(ConnectFailure reason, string message, Exce
 
     /// <summary>For <see cref="ConnectFailure.Busy"/>: the name of the PC using the host's screen.</summary>
     public string? InUseBy { get; init; }
+
+    /// <summary>For <see cref="ConnectFailure.VersionMismatch"/>: the protocol version the host speaks.</summary>
+    public ushort? HostProtocol { get; init; }
+
+    /// <summary>For <see cref="ConnectFailure.VersionMismatch"/>: true when the host runs the older Floo.</summary>
+    public bool HostIsOlder => HostProtocol is { } theirs && theirs < Protocol.Version;
 }
 
 /// <summary>The viewer's side of pairing and connecting.</summary>
@@ -169,6 +178,87 @@ public static class ViewerClient
         }
     }
 
+    /// <summary>
+    /// Asks a paired host to update Floo to the newest release. The host looks the release up
+    /// itself and answers straight away; the update then takes a minute or so, during which
+    /// the host is unreachable. Works whatever Floo version the host runs, from 0.5 on.
+    /// </summary>
+    /// <param name="takeOver">Update even if another PC is using the host's screen.</param>
+    public static Task<UpdateReply> RequestUpdateAsync(
+        DeviceIdentity identity,
+        PeerRecord host,
+        string deviceName,
+        bool takeOver = false,
+        CancellationToken cancellationToken = default) =>
+        RequestUpdateAsync(identity, host, deviceName, takeOver, Protocol.Version, cancellationToken);
+
+    internal static async Task<UpdateReply> RequestUpdateAsync(
+        DeviceIdentity identity,
+        PeerRecord host,
+        string deviceName,
+        bool takeOver,
+        ushort protocolVersion,
+        CancellationToken cancellationToken)
+    {
+        var address = host.Address ?? throw new ArgumentException("The host record has no address.", nameof(host));
+        var port = host.Port ?? Protocol.DefaultPort;
+        var pinned = Convert.FromHexString(host.KeyHash);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Protocol.HandshakeTimeout + TimeSpan.FromSeconds(35));
+        var ct = deadline.Token;
+
+        try
+        {
+            var (tcp, link) = await OpenAsync(
+                identity,
+                address,
+                port,
+                key => CryptographicOperations.FixedTimeEquals(key, pinned),
+                $"The PC at {address}:{port} did not prove it is \"{host.Name}\". Nothing was sent to it.",
+                ct).ConfigureAwait(false);
+
+            using (tcp)
+            await using (link.Stream.ConfigureAwait(false))
+            {
+                var connection = new FrameConnection(link.Stream);
+                await connection.WriteControlAsync(
+                    ControlType.Hello,
+                    new UpdateRequest(protocolVersion, deviceName, AppInfo.Version, takeOver).Encode(),
+                    ct).ConfigureAwait(false);
+
+                Frame frame;
+                try
+                {
+                    frame = await connection.ReadAsync(Protocol.PreAuthMaxPayload, ct).ConfigureAwait(false);
+                }
+                catch (IOException e)
+                {
+                    // Floo before 0.5 does not know the request and hangs up.
+                    throw new ConnectException(ConnectFailure.UpdateNotSupported, OldHostMessage(host.Name), e);
+                }
+
+                if (frame.Channel != Channel.Control || frame.Type != (byte)ControlType.HelloAck)
+                {
+                    throw new ProtocolException("Expected an answer to the update request.");
+                }
+
+                var reply = UpdateReply.Decode(frame.Payload.Span);
+                return reply.Status == UpdateReplyStatus.NotSupported
+                    ? throw new ConnectException(ConnectFailure.UpdateNotSupported, OldHostMessage(host.Name))
+                    : reply;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ConnectException(ConnectFailure.TimedOut, $"Timed out talking to {address}:{port}.");
+        }
+    }
+
+    private static string OldHostMessage(string name) =>
+        $"{name} runs a Floo older than 0.5, which cannot be updated from another PC. " +
+        "Run the newest FlooInstall.exe on it once; after that it can be updated from here.";
+
     private const string PairingClosedMessage =
         "The host is not accepting new devices right now. Open pairing on the host and use the fresh code.";
 
@@ -237,7 +327,12 @@ public static class ViewerClient
             HelloStatus.Ok => ack,
             HelloStatus.VersionMismatch => throw new ConnectException(
                 ConnectFailure.VersionMismatch,
-                $"The host speaks protocol {ack.ProtocolVersion} and this viewer speaks {Protocol.Version}. Update the older one."),
+                ack.ProtocolVersion < Protocol.Version
+                    ? "That PC runs an older Floo than this one, and the two cannot connect until it is updated."
+                    : "That PC runs a newer Floo than this one, and the two cannot connect until this PC is updated.")
+            {
+                HostProtocol = ack.ProtocolVersion,
+            },
             HelloStatus.NotPaired => throw new ConnectException(
                 ConnectFailure.NotPaired, "The host no longer recognises this PC. Pair with it again."),
             HelloStatus.Busy => throw new ConnectException(

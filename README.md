@@ -16,6 +16,7 @@ and the way to pair with more. Any of your PCs can connect to any other, one at 
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
 | 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
 | Address book | Floo's window: your PCs, online or not, connect, pair; one connection at a time | Built; windows checked as drawings with made-up PCs; never connected from the window yet |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | Built and covered by tests with a stand-in GitHub; no release published yet, so no real PC has updated |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
 Still open:
@@ -35,9 +36,14 @@ Still open:
   device list. The rules underneath it (a second viewer turned away, taking over, one
   session per PC) are covered by loopback tests. A connection made from the window itself is
   untried.
-- **Version 0.4 speaks a new protocol (5).** A 0.4 viewer and a 0.3 host refuse each other
-  with "update the older one". The PC that already has 0.3 installed needs the new
-  `FlooInstall.exe` run on it (it upgrades in place, keeping its key and paired devices).
+- **Updating is untried on a real PC.** The pieces are tested on their own: the signature and
+  download checks, a PC asking another to update over a real loopback connection, and the
+  file swap, including its roll-back. A whole update (GitHub, service, installer, window
+  reopening) can first be tried when a second release exists, since 0.5 has nothing newer to
+  update to.
+- **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs 0.5's
+  `FlooInstall.exe` run on it once by hand (it upgrades in place, keeping its key and paired
+  devices). From then on the Update button does it.
 - The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
@@ -124,6 +130,44 @@ Floo.exe opens one window per signed-in user; opening Floo again brings it to th
 - **Add a PC** pairs so that this PC can connect to another. **Let another PC connect to this
   one** shows this PC's code, so that another PC can connect to this one.
 
+## Updates
+
+Floo updates from the releases published at https://github.com/eche028-code/floo/releases.
+It installs one only when someone presses Update.
+
+- **Checking.** Floo's window checks when it opens and every 6 hours while it is open;
+  **Check for updates**, next to the version under the title, checks now. A check fetches one
+  small file, `floo-update.json`, from the newest release. It sends nothing about this PC.
+- **Update.** When a newer version is out, a strip at the top of the window says so, with
+  **Update...**, **What's new** and **Not now**. Update... asks once. Then the "Floo Host"
+  service downloads the installer, checks it and installs it. There is no administrator
+  prompt, because the service already runs as SYSTEM. Floo's window closes, opens again in
+  the new version, and says which version it came from.
+- **Keeping your PCs in step.** The confirmation has **Also update my other PCs**, ticked, with
+  the paired PCs that are online. Each is asked over its Floo connection to update itself the
+  same way, and the PC you are at goes last. A PC that is offline, or in use from another PC,
+  is left alone and named, so you can update it later with **Update Floo on ...** in its
+  **...** menu. That asks before updating a PC in use, because it ends the session there.
+- **When versions differ.** Connecting to a PC with an older Floo offers **Update** for that
+  PC; connecting to one with a newer Floo offers to update this PC.
+- **Who can start one.** On a PC, anyone signed in to it. From another PC, only a paired PC.
+  Either way it can only install the newest signed release.
+- **What is installed.** Only a release signed with Floo's release key. The key's public half
+  is built into every copy of Floo (`src/Floo.Core/Update/ReleaseKeys.cs`); its private half
+  stays on the PC that makes releases. The signature covers the installer's size and SHA-256,
+  and the installer's own version stamp must match the release. A file changed on GitHub, or a
+  release someone else publishes there, is refused.
+- **What it changes.** The installer unpacks the new version beside the old one, stops the
+  service, moves the old files aside and the new ones in, and starts the service. If any step
+  fails, it puts the old files back and starts the old version again, so a failed update does
+  not leave the PC unreachable. Paired devices, the firewall rule, the service's settings and
+  the Ctrl+Alt+Del policy are left as they were. Files that an open Floo window still uses go
+  at the next restart.
+- **The log.** Each update is logged to
+  `C:\Windows\System32\config\systemprofile\AppData\Local\Floo\host\updates\install.log`. If
+  an update fails, Floo's window shows that log's last result.
+- **A host run as an app** (`floo-host run`) cannot update itself; only the installed service can.
+
 ## Commands
 
 Everything the Start Menu entries do is also a command, in `C:\Program Files\Floo`.
@@ -186,6 +230,38 @@ dotnet publish src/Floo.Setup -c Release -r win-x64 --self-contained true -p:Pub
 Adding `-p:FlooNoElevate=true` to the last command makes a copy that does not ask for
 administrator rights. It cannot install, but `FlooInstall.exe --extract-only <folder>` unpacks
 it for checking the packaging.
+
+## Releasing
+
+Releases are made on the PC that holds the release key.
+
+1. Raise `<Version>` in `Directory.Build.props`, then commit and push to `main`.
+2. Run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Notes "What changed, in a sentence or two."
+   ```
+
+   It stops if the checkout has uncommitted changes or differs from `origin/main`. Then it runs
+   the tests, builds `FlooInstall.exe`, signs it, checks the signature, and creates the GitHub
+   release `v<version>` with two files: `FlooInstall.exe` and `floo-update.json`. Installed
+   copies offer it at their next check.
+
+The release key is managed with `tools/Floo.Release` (`dotnet run --project tools/Floo.Release -- <command>`):
+
+| Command | What it does |
+|---|---|
+| `new-key` | Make a key. Its public half then goes into `ReleaseKeys.cs` |
+| `public-key` | Print the public half and whether this build trusts it |
+| `export-key <file>` / `import-key <file>` | Back the key up, unencrypted, for keeping offline; restore it |
+| `sign <installer> --notes <text>` | Write `floo-update.json` for an installer |
+| `verify <json> [<installer>]` | Check a `floo-update.json`, and the installer against it |
+
+The key is kept at `%USERPROFILE%\.floo-release\signing-key.bin`, encrypted for the Windows
+user who made it, and never goes in the repository. Keep an offline backup: without the key
+no further release can be installed by the Update button, and every PC would need a new
+installer run by hand. To change keys, add the new public key to `ReleaseKeys.cs`, publish one
+release signed with the old key, then sign with the new one.
 
 ## How always-on works
 
@@ -256,17 +332,20 @@ it for checking the packaging.
   session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
   The frame format is documented in `Wire/Protocol.cs`. `Net/` also holds what the address
   book is built from: the Tailscale device list, the one-session lock, and the local control
-  pipe to the host on the same PC.
+  pipe to the host on the same PC. `Update/` checks and downloads signed releases, and asks the
+  service on the same PC to install one.
 - `src/Floo.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`), pixel
   conversion, and the video self-check (`Diagnostics/`).
 - `src/Floo.Desktop` the Windows clipboard, and its self-check.
 - `src/Floo.Host` the host program: the service and agent (`ServiceMode.cs`), the running
   host (`HostRuntime.cs`), screen sharing (`DesktopSession.cs`), input, registering with
-  Windows (`Installer.cs`) and the doctor.
+  Windows (`Installer.cs`), installing updates (`UpdateServer.cs`) and the doctor.
 - `src/Floo.Remote` the window that shows another PC's screen, its decoding, keyboard and mouse
   capture, and `RemoteConnection`, which opens a session. Shared by both programs below.
 - `src/Floo.App` `Floo.exe`, the address book: its window, "Add a PC" and the pairing code.
 - `src/Floo.Viewer` the `floo-viewer` command: text menu, pairing, connect, ping and watch.
-- `src/Floo.Setup` `FlooInstall.exe`: carries the other programs and unpacks them.
+- `src/Floo.Setup` `FlooInstall.exe`: carries the other programs, unpacks them, and swaps
+  them in place of an older version (`FileSwap.cs`).
+- `tools/Floo.Release` the release key and signing; `tools/release.ps1` publishes a release.
 - `tests/Floo.Tests` unit tests and loopback integration tests. They use made-up pictures
   and stand-in clipboards, and never look at the real screen or the real clipboard.
