@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>floo-host</AssemblyName>
+    <RootNamespace>Floo.Host</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Floo.Core\Floo.Core.csproj" />
+    <ProjectReference Include="..\Floo.Media\Floo.Media.csproj" />
+    <ProjectReference Include="..\Floo.Desktop\Floo.Desktop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.13" />
+  </ItemGroup>
+
+</Project>

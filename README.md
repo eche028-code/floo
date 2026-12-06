@@ -1,10 +1,8 @@
-# Porthole
+# Floo
 
-A self-hosted remote desktop tool for one person's own Windows PCs. The same build goes on
-every PC: the **host** half runs on the PC being controlled, the **viewer** half on the PC
-you are sitting at. The PCs talk directly to each other over Tailscale.
-
-"Porthole" is a working name.
+A self-hosted remote desktop tool for one person's own Windows PCs. The same install goes
+on every PC: the **host** half lets that PC be controlled, the **viewer** half controls
+another one. The PCs talk directly to each other over Tailscale.
 
 ## Status
 
@@ -13,103 +11,169 @@ you are sitting at. The PCs talk directly to each other over Tailscale.
 | 0 Groundwork | Pairing, encrypted connection, ping | Built; two-PC test pending |
 | 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
-| 3 Always on | Windows service, login screen, survives restart | Not started |
+| 3 Always on | Installer, Windows service, login screen, survives restart | Built; never installed or run as a service |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
-Still open in Phases 1 and 2:
+Still open:
 
+- **Phase 3 is untested where it matters.** The installer has been built, and a test copy
+  that asks for no administrator rights has been checked: its questions, its unpacking, and
+  that the unpacked programs run. The real install has never been run, so the service, the
+  SYSTEM agent it starts, the Installed apps entry, the Start Menu entries, uninstalling,
+  login-screen and UAC capture, and Ctrl+Alt+Del are all unproven.
 - The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
 - In view-only mode the remote pointer is not drawn.
-- The host runs as an ordinary app, so it cannot type into administrator windows or UAC
-  prompts, and it stops at the lock screen. Phase 3 removes these limits.
+- After a sign-out the screen moves to a new Windows session and the viewer is disconnected.
+  Reconnecting by hand works; automatic reconnect is Phase 4.
+- The installer and programs are not code-signed, so Windows may warn before running the
+  installer on a PC it was copied to ("More info", then "Run anyway").
 
-## Build and test
+## Install
+
+Run `FlooInstall.exe` on each PC. Windows asks for administrator rights, then the installer
+explains what it will do, asks which PC may connect, and waits for a yes. It:
+
+1. Copies the program to `C:\Program Files\Floo`. The service runs as SYSTEM, so its files
+   must sit where only administrators can replace them.
+2. Adds a Windows service, "Floo Host", that starts with Windows and restarts itself if it fails.
+3. Adds one inbound firewall rule, "Floo host", for TCP port 38417, from the address you gave
+   or from the whole Tailscale range (100.64.0.0/10) if you gave none.
+4. Sets the Windows policy that lets a service press Ctrl+Alt+Del.
+5. Lists Floo under **Settings > Apps > Installed apps**, with an Uninstall button.
+6. Adds three Start Menu entries.
+7. Starts the service.
+
+Running a newer `FlooInstall.exe` over an older install upgrades it in place.
+
+For scripts: `FlooInstall.exe --quiet --allow-from 100.x.x.x` asks nothing. `--view-only`,
+`--no-clipboard` and `--no-sas` (leave the Ctrl+Alt+Del policy alone) are also accepted.
+
+### After installing
+
+From the Start Menu:
+
+| Entry | What it does |
+|---|---|
+| **Floo** | Lists the PCs this one is paired with; pick one to connect, or pair a new one |
+| **Floo - pair a new device** | Prints a one-time code that lets another PC connect to this one |
+| **Floo - check this PC** | Checks the settings a restart depends on; changes nothing |
+
+Pairing is one-directional. To control PC B from PC A: on B, open "Floo - pair a new device";
+on A, open "Floo", press P, and type the address and code B shows. To control A from B as
+well, do the same the other way round.
+
+"Floo - check this PC" matters before you rely on a restart. It checks that Tailscale is set
+to "Run unattended", that this PC's Tailscale key will not expire, and that the PC never
+sleeps on mains power. Without the first there is no route to the PC until someone signs in.
+
+### While connected
+
+- Click the viewer window to send it your keyboard; click any other window to get it back.
+- **Ctrl+Alt+End** sends Ctrl+Alt+Del to the remote PC. It is also in the window's menu
+  (right-click the title bar). Ctrl+Alt+Del itself and Win+L always stay with the PC you are
+  sitting at.
+- Copy on one PC and paste on the other. See "How the clipboard is shared" below.
+- After the remote PC restarts, connect again: you see its login screen and can sign in.
+- Only one viewer has the screen at a time. A new connection takes over from an older one.
+
+### Uninstall
+
+Settings > Apps > Installed apps > Floo > Uninstall. It removes the service, the firewall
+rule, the policy change, the Start Menu entries and the program files. The PC's key and its
+list of paired devices are kept, so reinstalling needs no new pairing; the uninstaller says
+where they are if you want them gone too.
+
+## Commands
+
+Everything the Start Menu entries do is also a command, in `C:\Program Files\Floo`.
+Commands that talk to the service need administrator rights and ask for them themselves.
+
+| Command | What it does |
+|---|---|
+| `floo-host pair` | Print a one-time code for a new viewer |
+| `floo-host status` / `logs` | What the running host reports; its recent log lines |
+| `floo-host doctor` | Check the settings a restart depends on |
+| `floo-host list` / `revoke <name>` | Show or remove paired viewers |
+| `floo-host check` | Test capture, compression, input and the clipboard on this PC |
+| `floo-host uninstall` | Remove Floo from this PC |
+| `floo-host run --pair` | Share this PC without the service, while the window stays open |
+| `floo-viewer` | The menu: pick a paired PC or pair a new one |
+| `floo-viewer connect <host>` | Open a paired PC's screen directly |
+| `floo-viewer connect <host> --view-only` | Watch without sending input |
+| `floo-viewer connect <host> --no-clipboard` | Keep clipboards separate |
+| `floo-viewer ping <host>` | Measure the round trip |
+| `floo-viewer watch <host>` | Receive the screen without showing it, and print speeds |
+| `floo-viewer list` / `forget <host>` | Show or remove paired hosts |
+
+`floo-host run` needs no install and no administrator rights, but you add the firewall rule
+yourself, and it cannot show the login screen, the lock screen, UAC prompts or administrator
+windows. Only the service can.
+
+## Build
 
 Needs the .NET 10 SDK.
 
 ```powershell
-dotnet build Porthole.slnx
+dotnet build Floo.slnx
 ```
 
 ```powershell
-dotnet test Porthole.slnx
+dotnet test Floo.slnx
 ```
 
-Self-contained executables for a PC without .NET installed (run once per project):
+To make `publish\FlooInstall.exe`, publish the two programs into `build\app`, then build the
+installer, which packs that folder inside itself:
 
 ```powershell
-dotnet publish src/Porthole.Host -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
+dotnet publish src/Floo.Host -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
 ```
 
 ```powershell
-dotnet publish src/Porthole.Viewer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
+dotnet publish src/Floo.Viewer -c Release -r win-x64 --self-contained true -p:DebugType=embedded -p:SatelliteResourceLanguages=en -o build/app
 ```
-
-## Use it
-
-On the PC to be controlled, first check that it can capture, compress, inject input and use
-the clipboard. The check does not disturb the desktop or touch what you have copied:
 
 ```powershell
-.\porthole-host.exe check
+dotnet publish src/Floo.Setup -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:EnableCompressionInSingleFile=true -p:PackPayload=true -p:DebugType=embedded -o publish
 ```
 
-Then start it. The first time, add `--pair` to get a one-time code:
+Adding `-p:FlooNoElevate=true` to the last command makes a copy that does not ask for
+administrator rights. It cannot install, but `FlooInstall.exe --extract-only <folder>` unpacks
+it for checking the packaging.
 
-```powershell
-.\porthole-host.exe run --pair
-```
+## How always-on works
 
-On the other PC, pair once with the address and code the host printed:
-
-```powershell
-.\porthole-viewer.exe pair <address> <code>
-```
-
-From then on, open the remote screen with no code:
-
-```powershell
-.\porthole-viewer.exe connect <host name>
-```
-
-Click the viewer window to send it your keyboard; click any other window to get your
-keyboard back. Ctrl+Alt+Del and Win+L always stay with the PC you are sitting at.
-
-Copy on one PC and paste on the other. See "How the clipboard is shared" below.
-
-Other commands:
-
-| Command | What it does |
-|---|---|
-| `porthole-host run --view-only` | Viewers can watch but not control; clipboard not shared |
-| `porthole-host run --no-clipboard` | Full control, but clipboards stay separate |
-| `porthole-viewer connect <host> --no-clipboard` | The same choice, made on the viewer |
-| `porthole-host list` / `revoke <name>` | Show or remove paired viewers |
-| `porthole-viewer connect <host> --view-only` | Watch without sending input |
-| `porthole-viewer ping <host>` | Measure the round trip |
-| `porthole-viewer watch <host>` | Receive the screen without showing it, and print speeds |
-| `porthole-viewer list` / `forget <host>` | Show or remove paired hosts |
-
-Pairing is one-directional. To control in the other direction, run the host on the second PC
-and pair the first PC's viewer with it.
-
-The host PC needs an inbound Windows Firewall rule for TCP port 38417, limited to the other
-PC's Tailscale address.
-
-Only one viewer has the screen at a time. A new connection takes over from an older one.
+- **The service** (`floo-host service`) is started by Windows at boot. Services run in an
+  isolated session with no screen, so it does not capture anything itself.
+- **The agent** (`floo-host agent`) is a second copy of the program that the service starts,
+  as SYSTEM, inside the session that owns the physical screen. The agent listens for viewers,
+  captures, types and shares the clipboard. If it stops, the service starts it again; if a
+  different session takes over the screen, the service moves it there.
+- **Protected screens.** Windows shows the login screen, the lock screen and UAC prompts on a
+  separate desktop. The agent's capture and input threads move to whichever desktop has the
+  screen. Only a SYSTEM process is allowed onto the protected one.
+- **Ctrl+Alt+Del.** Windows accepts a software Ctrl+Alt+Del only from a service, and only when
+  a policy allows it. The agent asks the service over a pipe that accepts SYSTEM alone.
+- **Local commands** (`pair`, `list`, `revoke`, `status`, `logs`) reach the agent over a pipe
+  that accepts only administrators and SYSTEM.
+- **Where things are kept.** The service's key, its list of paired viewers and its logs are
+  under `C:\Windows\System32\config\systemprofile\AppData\Local\Floo`, which ordinary users
+  cannot read or write. Logs hold device names, addresses and times; never screen content,
+  typed keys or clipboard content.
 
 ## How trust works
 
 - Each PC makes its own key pair the first time it runs. The private key is stored encrypted
-  with Windows DPAPI under `%LOCALAPPDATA%\Porthole`.
+  with Windows DPAPI: under `%LOCALAPPDATA%\Floo` for the viewer and for a host run as an
+  app, and under the SYSTEM profile for the service.
 - A pairing code carries part of the host's key hash and a one-time secret. The viewer checks
   the host's key against the code before sending the secret, so a machine in between cannot
   pose as the host. The code works once, expires after 5 minutes, and closes after 5 wrong guesses.
 - After pairing, every connection is TLS 1.3 with a certificate on both sides. Each side
   accepts only the exact key it pinned at pairing.
-- The host listens on its Tailscale address only.
+- The host listens on its Tailscale address only. If Tailscale restarts or the address
+  changes, the host starts listening again on the new one.
 - Nothing a stranger can send reaches screen capture or input. Those start only after the
   viewer's key has matched a paired one.
 
@@ -132,24 +196,27 @@ Only one viewer has the screen at a time. A new connection takes over from an ol
   the text is used.
 - **What is not shared:** copied files, and formatting (bold, tables, colours). Anything over
   32 MB stays on the PC it was copied on.
-- **When:** only during a `connect` session with control. On connecting, whatever is already
-  on the viewer's clipboard is offered to the host, so "copy here, connect, paste there" works.
+- **When:** only during a session with control. On connecting, whatever is already on the
+  viewer's clipboard is offered to the host, so "copy here, connect, paste there" works.
   After that, each new copy on either PC goes to the other.
 - **Everything you copy is shared, passwords included,** for as long as the session is open.
-  Use `--no-clipboard` on either side to turn sharing off.
+  Use `--no-clipboard` to turn sharing off.
 - Large content travels in 32 KB pieces so that video and input are not held up behind it.
-- Content placed on a clipboard by Porthole is never sent back, so the two PCs cannot pass
-  the same thing back and forth.
+- Content placed on a clipboard by Floo is never sent back, so the two PCs cannot pass the
+  same thing back and forth.
 
 ## Layout
 
-- `src/Porthole.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection
-  and session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
+- `src/Floo.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection and
+  session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
   The frame format is documented in `Wire/Protocol.cs`.
-- `src/Porthole.Desktop` the Windows clipboard, and its self-check.
-- `src/Porthole.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`),
-  pixel conversion, and the self-check (`Diagnostics/`).
-- `src/Porthole.Host` the host program: screen sharing session and input injection.
-- `src/Porthole.Viewer` the viewer program: window, decoding, keyboard and mouse capture.
-- `tests/Porthole.Tests` unit tests and loopback integration tests. They use made-up pictures
+- `src/Floo.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`), pixel
+  conversion, and the video self-check (`Diagnostics/`).
+- `src/Floo.Desktop` the Windows clipboard, and its self-check.
+- `src/Floo.Host` the host program: the service and agent (`ServiceMode.cs`), the running
+  host (`HostRuntime.cs`), screen sharing (`DesktopSession.cs`), input, registering with
+  Windows (`Installer.cs`) and the doctor.
+- `src/Floo.Viewer` the viewer program: menu, window, decoding, keyboard and mouse capture.
+- `src/Floo.Setup` `FlooInstall.exe`: carries the other programs and unpacks them.
+- `tests/Floo.Tests` unit tests and loopback integration tests. They use made-up pictures
   and stand-in clipboards, and never look at the real screen or the real clipboard.

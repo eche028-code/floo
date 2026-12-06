@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Floo.Core/Floo.Core.csproj" />
+    <Project Path="src/Floo.Desktop/Floo.Desktop.csproj" />
+    <Project Path="src/Floo.Host/Floo.Host.csproj" />
+    <Project Path="src/Floo.Media/Floo.Media.csproj" />
+    <Project Path="src/Floo.Setup/Floo.Setup.csproj" />
+    <Project Path="src/Floo.Viewer/Floo.Viewer.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Floo.Tests/Floo.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    FlooInstall.exe: one file that carries the whole of Floo and installs it.
+
+    The program files it carries are whatever is in build\app at the moment it is built with
+    -p:PackPayload=true. Publish Floo.Host and Floo.Viewer into that folder first; the README
+    has the three commands. Built without that property (as in an ordinary solution build),
+    it compiles but carries nothing and says so when run.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>FlooInstall</AssemblyName>
+    <RootNamespace>Floo.Setup</RootNamespace>
+    <!-- The manifest makes Windows ask for administrator rights as the installer starts. -->
+    <ApplicationManifest Condition="'$(FlooNoElevate)' != 'true'">app.manifest</ApplicationManifest>
+    <PayloadDirectory>$(MSBuildProjectDirectory)\..\..\build\app\</PayloadDirectory>
+    <PayloadZip>$(MSBuildProjectDirectory)\obj\payload.zip</PayloadZip>
+  </PropertyGroup>
+
+  <Target Name="PackPayload" BeforeTargets="BeforeBuild" Condition="'$(PackPayload)' == 'true'">
+    <Error Condition="!Exists('$(PayloadDirectory)floo-host.exe') Or !Exists('$(PayloadDirectory)floo-viewer.exe')"
+           Text="No program files in $(PayloadDirectory). Publish Floo.Host and Floo.Viewer into it first; see the README." />
+    <ZipDirectory SourceDirectory="$(PayloadDirectory)" DestinationFile="$(PayloadZip)" Overwrite="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(PayloadZip)" LogicalName="payload.zip" />
+    </ItemGroup>
+  </Target>
+
+</Project>
