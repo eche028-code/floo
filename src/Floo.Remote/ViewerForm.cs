@@ -17,12 +17,17 @@ namespace Floo.Remote;
 /// <summary>
 /// The window that shows the remote screen and sends this PC's mouse and keyboard to it.
 /// The picture is drawn with Direct2D, scaled to fit the window with its shape preserved.
+/// It opens full screen; Ctrl+Alt+Break or the bar at the top of the screen switches to a window and back.
 /// </summary>
 public sealed partial class ViewerForm : Form
 {
     private const int WmMouseHWheel = 0x020E;
     private const int WmSysCommand = 0x0112;
-    private const int CtrlAltDelCommand = 0x0100; // our entry in the window menu
+    private const int CtrlAltDelCommand = 0x0100; // our entries in the window menu
+    private const int FullScreenCommand = 0x0110;
+    private const uint MenuSeparator = 0x0800;
+    private const ushort VkCancel = 0x03; // what the Pause/Break key reports while Ctrl is held
+    private const ushort VkPause = 0x13;
     private const ushort VkEnd = 0x23;
 
     private readonly ViewerSession _session;
@@ -31,6 +36,8 @@ public sealed partial class ViewerForm : Form
     private readonly WinFormsTimer _statusTimer = new() { Interval = 1000 };
     private readonly WinFormsTimer _moveTimer = new() { Interval = 8 };
     private readonly HashSet<KeyEvent> _keysDown = [];
+    private readonly ConnectionBar _bar;
+    private readonly FullScreen _fullScreen;
 
     private ID2D1Factory? _factory;
     private ID2D1HwndRenderTarget? _target;
@@ -44,7 +51,7 @@ public sealed partial class ViewerForm : Form
     private bool _sizedToRemote;
     private Point? _pendingMove;
     private long _lastMoveSent;
-    private bool _endKeptBack;
+    private ushort _keptBack; // a shortcut key Floo acted on: its repeats and its release stay on this PC too
     private string _status = "waiting for the first picture";
 
     public ViewerForm(ViewerSession session, VideoReceiver receiver, bool viewOnly)
@@ -67,6 +74,18 @@ public sealed partial class ViewerForm : Form
 
         _statusTimer.Tick += (_, _) => UpdateStatus();
         _moveTimer.Tick += (_, _) => FlushMove();
+
+        _bar = new ConnectionBar(this, session.HostName);
+        if (!viewOnly)
+        {
+            _bar.AddButton("Ctrl+Alt+Del", $"Send Ctrl+Alt+Del to {session.HostName} (Ctrl+Alt+End)", _session.SendSecureAttention);
+        }
+
+        _bar.AddButton("Minimise", "Minimise this window", () => WindowState = FormWindowState.Minimized);
+        _bar.AddButton("Exit full screen", $"Show {session.HostName} in a window (Ctrl+Alt+Break)", () => _fullScreen!.Set(false));
+        _bar.AddButton("Disconnect", $"Disconnect from {session.HostName}", Close, warning: true);
+        _fullScreen = new FullScreen(this, _bar);
+        _fullScreen.Changed += OnFullScreenChanged;
     }
 
     /// <summary>How many pictures have been put on screen. Used to confirm the window is really drawing.</summary>
@@ -75,19 +94,42 @@ public sealed partial class ViewerForm : Form
     /// <summary>Why the session ended, once it has. Null if the person closed the window.</summary>
     public string? EndReason { get; private set; }
 
+    /// <summary>Shows the window again if it is minimised, as it was (full screen or not), and puts it in front.</summary>
+    public void BringForward()
+    {
+        _fullScreen.Restore();
+        Activate();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+
+        // Before the window first appears, so it opens straight onto the whole monitor it would
+        // have opened on: the one with the pointer.
+        _fullScreen.Set(true);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _bar.Dispose();
+        base.OnFormClosed(e);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         CreateTarget();
         _statusTimer.Start();
+
+        // The window's menu (right-click the title bar) has full screen, and Ctrl+Alt+Del, which
+        // can never be captured from this keyboard, as well as their shortcuts.
+        var menu = GetSystemMenu(Handle, false);
+        AppendMenuW(menu, MenuSeparator, 0, null);
+        AppendMenuW(menu, 0, FullScreenCommand, "Full screen\tCtrl+Alt+Break");
         if (!_viewOnly)
         {
             _moveTimer.Start();
-
-            // Ctrl+Alt+Del can never be captured from this keyboard, so offer it in the window's
-            // menu (right-click the title bar) as well as on Ctrl+Alt+End.
-            var menu = GetSystemMenu(Handle, false);
-            AppendMenuW(menu, 0x0800, 0, null);
             AppendMenuW(menu, 0, CtrlAltDelCommand, "Send Ctrl+Alt+Del\tCtrl+Alt+End");
         }
     }
@@ -170,11 +212,30 @@ public sealed partial class ViewerForm : Form
         base.OnMouseWheel(e);
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        // When only watching, keys are not captured, so the shortcut arrives here as an ordinary key.
+        if ((keyData & Keys.Modifiers) == (Keys.Control | Keys.Alt) && (keyData & Keys.KeyCode) is Keys.Cancel or Keys.Pause)
+        {
+            _fullScreen.Toggle();
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WmSysCommand && (m.WParam.ToInt64() & 0xFFF0) == CtrlAltDelCommand && !_viewOnly)
         {
             _session.SendSecureAttention();
+            m.Result = 0;
+            return;
+        }
+
+        if (m.Msg == WmSysCommand && (m.WParam.ToInt64() & 0xFFF0) == FullScreenCommand)
+        {
+            _fullScreen.Toggle();
             m.Result = 0;
             return;
         }
@@ -235,17 +296,31 @@ public sealed partial class ViewerForm : Form
         _bitmap?.Dispose();
         _bitmap = null;
 
-        if (!_sizedToRemote)
+        if (!_sizedToRemote && !_fullScreen.IsOn)
         {
-            // Open at the remote screen's size when it fits here, otherwise as large as fits.
-            _sizedToRemote = true;
-            var room = Screen.FromControl(this).WorkingArea;
-            var scale = Math.Min(1.0, Math.Min(room.Width * 0.9 / width, room.Height * 0.9 / height));
-            ClientSize = new Size((int)(width * scale), (int)(height * scale));
-            CenterToScreen();
+            FitToRemote();
         }
 
         LayoutPicture();
+    }
+
+    /// <summary>Sizes the window to the remote screen when it fits here, otherwise as large as fits.</summary>
+    private void FitToRemote()
+    {
+        _sizedToRemote = true;
+        var room = Screen.FromControl(this).WorkingArea;
+        var scale = Math.Min(1.0, Math.Min(room.Width * 0.9 / _remoteWidth, room.Height * 0.9 / _remoteHeight));
+        ClientSize = new Size((int)(_remoteWidth * scale), (int)(_remoteHeight * scale));
+        CenterToScreen();
+    }
+
+    private void OnFullScreenChanged()
+    {
+        // The first time the window leaves full screen, give it the remote screen's shape.
+        if (!_fullScreen.IsOn && !_sizedToRemote && _remoteWidth > 0)
+        {
+            FitToRemote();
+        }
     }
 
     private void LayoutPicture()
@@ -343,6 +418,7 @@ public sealed partial class ViewerForm : Form
         var size = _remoteWidth > 0 ? $"{_remoteWidth}x{_remoteHeight}, " : string.Empty;
         var mode = _viewOnly ? ", view only" : string.Empty;
         Text = $"{_session.HostName} - Floo ({size}{_status}, ping {ping}{mode})";
+        _bar.SetStatus($"{_status}, ping {ping}{mode}");
     }
 
     private void OnRemoteCursor(CursorShape shape)
@@ -431,22 +507,34 @@ public sealed partial class ViewerForm : Form
 
     private bool OnKey(KeyEvent key)
     {
-        // Ctrl+Alt+End stands in for Ctrl+Alt+Del, as in Windows Remote Desktop. The End key
-        // itself is kept back; Ctrl and Alt have already gone through and are released normally.
-        if (key.VirtualKey == VkEnd)
+        // As in Windows Remote Desktop, Ctrl+Alt+End stands in for Ctrl+Alt+Del, and
+        // Ctrl+Alt+Break switches full screen on and off. The End or Break key itself is kept
+        // back; Ctrl and Alt have already gone through and are released normally.
+        var virtualKey = key.VirtualKey == VkCancel ? VkPause : key.VirtualKey;
+        if (_keptBack != 0 && virtualKey == _keptBack)
         {
-            if (!key.Released && CtrlAndAltHeld())
+            if (key.Released)
             {
-                _endKeptBack = true;
-                _session.SendSecureAttention();
-                return true;
+                _keptBack = 0;
             }
 
-            if (key.Released && _endKeptBack)
+            return true;
+        }
+
+        if (!key.Released && virtualKey is VkEnd or VkPause && CtrlAndAltHeld())
+        {
+            _keptBack = virtualKey;
+            if (virtualKey == VkEnd)
             {
-                _endKeptBack = false;
-                return true;
+                _session.SendSecureAttention();
             }
+            else
+            {
+                // Not from inside the keyboard hook: Windows gives a hook very little time.
+                Post(_fullScreen.Toggle);
+            }
+
+            return true;
         }
 
         var pressed = key with { Released = false };

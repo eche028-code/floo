@@ -722,12 +722,7 @@ internal sealed partial class AddressBookForm : Form
             return;
         }
 
-        if (window.WindowState == FormWindowState.Minimized)
-        {
-            window.WindowState = FormWindowState.Normal;
-        }
-
-        window.Activate();
+        window.BringForward();
     }
 
     private bool AskTakeOver(string host, string inUseBy)

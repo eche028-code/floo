@@ -21,7 +21,7 @@ connect to any other, one at a time.
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
 | Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.2 is released on GitHub; no PC has updated with the button yet |
-| 4 Polish | Full screen, reconnect, tray status | Not started |
+| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; reconnect and tray status not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
 and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
@@ -117,9 +117,17 @@ purpose, set its service to Disabled in Services.
 
 ### While connected
 
+- The remote screen opens full screen, on the monitor the pointer is on, covering the taskbar.
+  A bar at the top of the screen shows for a few seconds, then again whenever the pointer
+  rests on the top edge below it. It has the PC's name, the frame rate and ping, and
+  **Ctrl+Alt+Del**, **Minimise**, **Exit full screen** and **Disconnect**. Clicking it leaves
+  the keyboard with the remote PC.
+- **Ctrl+Alt+Break** (Ctrl+Alt+Pause) switches between full screen and a window, as in
+  Windows Remote Desktop. In a window it is also in the window's menu (right-click the title
+  bar). A window opens at the remote screen's size, or as large as fits.
 - Click the viewer window to send it your keyboard; click any other window to get it back.
-- **Ctrl+Alt+End** sends Ctrl+Alt+Del to the remote PC. It is also in the window's menu
-  (right-click the title bar). Ctrl+Alt+Del itself and Win+L always stay with the PC you are
+- **Ctrl+Alt+End** sends Ctrl+Alt+Del to the remote PC. It is also on the full-screen bar and
+  in the window's menu. Ctrl+Alt+Del itself and Win+L always stay with the PC you are
   sitting at.
 - Copy on one PC and paste on the other. See "How the clipboard is shared" below.
 - After the remote PC restarts, connect again: you see its login screen and can sign in.
@@ -145,7 +153,7 @@ Floo.exe opens one window per signed-in user; opening Floo again brings it to th
   A solid green dot means online with Floo answering, a hollow one online but Floo not (yet)
   seen there, grey offline. To tell, Floo opens each online PC's Floo port once a minute and
   closes it again at once; nothing is sent, and Floo's host does not log it.
-- **Connect** opens the PC's screen in its own window. The row and the strip at the top say
+- **Connect** opens the PC's screen full screen. The row and the strip at the top say
   you are connected; **Disconnect** or closing that window ends it. **...** has "Watch only"
   and "Update Floo on ...".
 - PCs the admin panel keeps this PC from connecting to are left out, with a line saying how
