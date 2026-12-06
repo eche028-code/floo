@@ -36,7 +36,7 @@ public sealed record UpdateAnswer(UpdateState State, string From = "", string To
 
 /// <summary>
 /// The pipe the installed service listens on for update requests. Anyone signed in at the PC
-/// may ask, as may the host's own agent on behalf of a paired PC: all they can get is the
+/// may ask, as may the host's own agent on behalf of a PC it lets in: all they can get is the
 /// newest release that carries Floo's signature, never a file of their choosing.
 ///
 /// One line each way at first, fields separated by tabs:

@@ -1,3 +1,4 @@
+using System.Net;
 using Floo.Core;
 using Floo.Core.Net;
 using Floo.Core.Security;
@@ -12,13 +13,13 @@ internal static class ViewerCli
         Floo viewer: runs on the PC you are sitting at.
 
           floo-viewer
-              With nothing after it: list the paired PCs and pick one to connect to.
+              With nothing after it: list your PCs and pick one to connect to.
               (Floo.exe shows the same list in a window.)
 
-          floo-viewer pair <address> <code> [--port <n>]
-              Pair with a host, using the address and code its "pair" command printed.
+          A <pc> is a Windows PC on your Tailscale network, by name or Tailscale address.
+          Which ones this PC may connect to is set in Floo's admin panel.
 
-          floo-viewer connect <host> [--view-only] [--no-clipboard] [--take-over] [--mbps <n>] [--fps <n>]
+          floo-viewer connect <pc> [--view-only] [--no-clipboard] [--take-over] [--mbps <n>] [--fps <n>]
               Open a window showing the host's screen and control it with this
               PC's mouse and keyboard. Text and pictures copied on either PC are
               shared while connected. With --view-only, watch without controlling
@@ -26,17 +27,14 @@ internal static class ViewerCli
               Floo connects to one PC at a time, and a PC can be used from one other
               PC at a time. With --take-over, disconnect whoever is using the host.
 
-          floo-viewer ping <host> [--count <n>]
-              Connect to a paired host and measure the round trip. No code needed.
+          floo-viewer ping <pc> [--count <n>]
+              Connect and measure the round trip.
 
-          floo-viewer watch <host> [--seconds <n>] [--stress] [--take-over]
-              Receive the host's screen without showing it and print speeds.
+          floo-viewer watch <pc> [--seconds <n>] [--stress] [--take-over]
+              Receive the PC's screen without showing it and print speeds.
 
           floo-viewer list
-              Show paired hosts.
-
-          floo-viewer forget <host>
-              Remove a paired host from this PC.
+              Show the PCs this one may connect to.
         """;
 
     public static async Task<int> RunAsync(string[] args)
@@ -68,7 +66,7 @@ internal static class ViewerCli
         return code;
     }
 
-    /// <summary>The viewer with no arguments: list the paired PCs and let the person pick one.</summary>
+    /// <summary>The viewer with no arguments: list the PCs and let the person pick one.</summary>
     private static async Task<int> MenuAsync()
     {
         try
@@ -81,46 +79,29 @@ internal static class ViewerCli
 
         while (true)
         {
-            var hosts = OpenHosts(AppPaths.DataDirectory("viewer")).Peers;
+            var hosts = await ReachableAsync();
             Console.WriteLine();
             Console.WriteLine("Floo: connect to one of your other PCs");
             Console.WriteLine();
             if (hosts.Count == 0)
             {
-                Console.WriteLine("  No PCs are paired with this one yet.");
+                Console.WriteLine("  No other Windows PCs found on your Tailscale network that this PC may connect to.");
             }
 
             for (var i = 0; i < hosts.Count; i++)
             {
-                Console.WriteLine($"  {i + 1}. {hosts[i].Name}   ({hosts[i].Address})");
+                Console.WriteLine($"  {i + 1}. {hosts[i].Name}   ({hosts[i].Address}, {(hosts[i].Online ? "online" : "offline")})");
             }
 
             Console.WriteLine();
             Console.WriteLine(hosts.Count > 0
-                ? "Type a number to connect, P to pair with another PC, or just Enter to quit."
-                : "Type P to pair with another PC, or just Enter to quit.");
+                ? "Type a number to connect, or just Enter to quit."
+                : "Press Enter to quit.");
             Console.Write("> ");
             var answer = Console.ReadLine()?.Trim();
             if (string.IsNullOrEmpty(answer))
             {
                 return 0;
-            }
-
-            if (answer.Equals("p", StringComparison.OrdinalIgnoreCase))
-            {
-                Console.WriteLine();
-                Console.WriteLine("On the other PC, open Floo and choose \"Let another PC connect to this one\".");
-                Console.WriteLine("It shows this PC's address and a code. Type them here.");
-                Console.Write("Address: ");
-                var address = Console.ReadLine()?.Trim();
-                Console.Write("Code:    ");
-                var pairingCode = Console.ReadLine()?.Trim();
-                if (!string.IsNullOrEmpty(address) && !string.IsNullOrEmpty(pairingCode))
-                {
-                    await DispatchAsync(["pair", address, pairingCode]);
-                }
-
-                continue;
             }
 
             if (int.TryParse(answer, out var choice) && choice >= 1 && choice <= hosts.Count)
@@ -141,12 +122,10 @@ internal static class ViewerCli
             return args[0].ToLowerInvariant() switch
             {
                 "menu" => await MenuAsync(),
-                "pair" => await PairAsync(CommandLine.Parse(rest, [], ["port"])),
                 "ping" => await PingAsync(CommandLine.Parse(rest, [], ["count"])),
                 "connect" => await ConnectAsync(CommandLine.Parse(rest, ["view-only", "no-clipboard", "take-over"], ["seconds", "mbps", "fps"])),
                 "watch" => await WatchAsync(CommandLine.Parse(rest, ["stress", "take-over"], ["seconds", "mbps", "fps", "escape-on-signal"])),
-                "list" => List(CommandLine.Parse(rest, [], [])),
-                "forget" => Forget(CommandLine.Parse(rest, [], [])),
+                "list" => await ListAsync(CommandLine.Parse(rest, [], [])),
                 var other => throw new UsageException($"Unknown command \"{other}\"."),
             };
         }
@@ -171,45 +150,24 @@ internal static class ViewerCli
         }
     }
 
-    private static async Task<int> PairAsync(CommandLine options)
-    {
-        if (options.Positionals.Count < 2)
-        {
-            throw new UsageException("pair needs the host's address and the code it printed.");
-        }
-
-        var address = options.Positionals[0];
-        var code = string.Concat(options.Positionals.Skip(1)); // tolerate a code typed with spaces
-        var port = options.IntValue("port", Protocol.DefaultPort, 1, 65535);
-
-        var directory = AppPaths.DataDirectory("viewer");
-        using var identity = DeviceIdentity.LoadOrCreate(directory, "viewer");
-        var hosts = OpenHosts(directory);
-
-        var host = await ViewerClient.PairAsync(identity, hosts, DeviceNames.Local, address, port, code);
-        Console.WriteLine($"Paired with \"{host.Name}\" at {host.Address}:{host.Port}.");
-        Console.WriteLine($"Try it:  floo-viewer ping {host.Name}");
-        return 0;
-    }
-
     private static async Task<int> PingAsync(CommandLine options)
     {
         if (options.Positionals.Count != 1)
         {
-            throw new UsageException("ping needs the host's name. See \"floo-viewer list\".");
+            throw new UsageException("ping needs the PC's name. See \"floo-viewer list\".");
         }
 
         var count = options.IntValue("count", 4, 1, 1000);
         var directory = AppPaths.DataDirectory("viewer");
-        var host = OpenHosts(directory).FindByName(options.Positionals[0]);
+        var (host, problem) = await ResolveAsync(options.Positionals[0]);
         if (host is null)
         {
-            return Fail($"No paired host is called \"{options.Positionals[0]}\". See \"floo-viewer list\".");
+            return Fail(problem!);
         }
 
         using var identity = DeviceIdentity.LoadOrCreate(directory, "viewer");
         await using var session = await ViewerClient.ConnectAsync(identity, host, DeviceNames.Local);
-        Console.WriteLine($"Connected to \"{session.HostName}\" at {session.Remote}. Identity verified.");
+        Console.WriteLine($"Connected to \"{session.HostName}\" at {session.Remote}.");
 
         var times = new List<double>(count);
         for (var i = 0; i < count; i++)
@@ -233,7 +191,7 @@ internal static class ViewerCli
     {
         if (options.Positionals.Count != 1)
         {
-            throw new UsageException("connect needs the host's name. See \"floo-viewer list\".");
+            throw new UsageException("connect needs the PC's name. See \"floo-viewer list\".");
         }
 
         var remoteOptions = new RemoteOptions
@@ -246,10 +204,10 @@ internal static class ViewerCli
         };
         var closeAfter = options.IntValue("seconds", 0, 0, 86_400);
 
-        var host = OpenHosts(AppPaths.DataDirectory("viewer")).FindByName(options.Positionals[0]);
+        var (host, problem) = await ResolveAsync(options.Positionals[0]);
         if (host is null)
         {
-            return Fail($"No paired host is called \"{options.Positionals[0]}\". See \"floo-viewer list\".");
+            return Fail(problem!);
         }
 
         using var oneAtATime = OutgoingSessionLock.TryTake();
@@ -326,7 +284,7 @@ internal static class ViewerCli
     {
         if (options.Positionals.Count != 1)
         {
-            throw new UsageException("watch needs the host's name. See \"floo-viewer list\".");
+            throw new UsageException("watch needs the PC's name. See \"floo-viewer list\".");
         }
 
         var seconds = options.IntValue("seconds", 5, 1, 3600);
@@ -335,10 +293,10 @@ internal static class ViewerCli
         var stress = options.Has("stress");
 
         var directory = AppPaths.DataDirectory("viewer");
-        var host = OpenHosts(directory).FindByName(options.Positionals[0]);
+        var (host, problem) = await ResolveAsync(options.Positionals[0]);
         if (host is null)
         {
-            return Fail($"No paired host is called \"{options.Positionals[0]}\". See \"floo-viewer list\".");
+            return Fail(problem!);
         }
 
         using var oneAtATime = OutgoingSessionLock.TryTake();
@@ -430,47 +388,79 @@ internal static class ViewerCli
         return totalPictures > 0 ? 0 : 1;
     }
 
-    private static int List(CommandLine options)
+    private static async Task<int> ListAsync(CommandLine options)
     {
         if (options.Positionals.Count > 0)
         {
             throw new UsageException("list takes no arguments.");
         }
 
-        var hosts = OpenHosts(AppPaths.DataDirectory("viewer")).Peers;
+        var hosts = await ReachableAsync();
         if (hosts.Count == 0)
         {
-            Console.WriteLine("No paired hosts. Run \"floo-host run --pair\" on the other PC to get a code.");
+            Console.WriteLine("No other Windows PCs found on your Tailscale network that this PC may connect to.");
             return 0;
         }
 
         foreach (var host in hosts)
         {
-            Console.WriteLine($"{host.Name,-24} {host.Address}:{host.Port}  paired {host.PairedAt.LocalDateTime:yyyy-MM-dd HH:mm}  key {host.KeyHash[..16]}");
+            Console.WriteLine($"{host.Name,-24} {host.Address,-16} {(host.Online ? "online" : "offline")}");
         }
 
         return 0;
     }
 
-    private static int Forget(CommandLine options)
+    /// <summary>The PCs this one may connect to, as Tailscale and the admin panel have it: online ones first.</summary>
+    private static async Task<List<TailnetDevice>> ReachableAsync()
     {
-        if (options.Positionals.Count != 1)
-        {
-            throw new UsageException("forget needs the host's name. See \"floo-viewer list\".");
-        }
-
-        var name = options.Positionals[0];
-        if (!OpenHosts(AppPaths.DataDirectory("viewer")).Remove(name))
-        {
-            return Fail($"No paired host is called \"{name}\".");
-        }
-
-        Console.WriteLine($"Forgot \"{name}\".");
-        return 0;
+        var tailnet = await Tailnet.ReadAsync();
+        var settings = (await LocalAccess.GetAsync())?.Settings ?? new AccessSettings();
+        return AccessRules.Reachable(settings, tailnet)
+            .OrderByDescending(d => d.Online)
+            .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
-    private static TrustStore OpenHosts(string directory) => TrustStore.Open(Path.Combine(directory, "hosts.json"));
+    /// <summary>
+    /// Finds the PC to connect to, by name or Tailscale address, and checks that this PC may.
+    /// This PC itself may always be watched.
+    /// </summary>
+    private static async Task<(PeerRecord? Host, string? Problem)> ResolveAsync(string wanted)
+    {
+        var tailnet = await Tailnet.ReadAsync();
+        if (tailnet is not { Running: true })
+        {
+            return (null, "Tailscale is not running on this PC, or was not found. Floo reaches your other PCs through it.");
+        }
 
+        var devices = tailnet.Self is { } self ? [self, .. tailnet.Peers] : tailnet.Peers.ToList();
+        var matches = IPAddress.TryParse(wanted, out var address)
+            ? devices.Where(d => d.Address.Equals(address)).ToList()
+            : devices.Where(d => d.IsCalled(wanted)).ToList();
+        if (matches.Count != 1)
+        {
+            return (null, matches.Count == 0
+                ? $"No device called \"{wanted}\" is on your Tailscale network. See \"floo-viewer list\"."
+                : $"More than one device is called \"{wanted}\". Use its Tailscale address instead.");
+        }
+
+        var device = matches[0];
+        if (!device.IsSelf)
+        {
+            if (!device.IsNetworkPc)
+            {
+                return (null, $"\"{device.Name}\" is not one of your Windows PCs on Tailscale, so Floo does not connect to it.");
+            }
+
+            var settings = (await LocalAccess.GetAsync())?.Settings ?? new AccessSettings();
+            if (!settings.AllowsOut(device))
+            {
+                return (null, $"This PC's admin panel does not let it connect to \"{device.Name}\".");
+            }
+        }
+
+        return (new PeerRecord { Name = device.Name, Address = device.Address.ToString() }, null);
+    }
     private static int Fail(string message)
     {
         Console.Error.WriteLine(message);

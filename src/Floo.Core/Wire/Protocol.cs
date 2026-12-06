@@ -4,8 +4,9 @@ namespace Floo.Core.Wire;
 /// Constants shared by both ends of a Floo connection.
 ///
 /// The wire format, top to bottom:
-///   TCP -> TLS 1.3 (both sides present a self-signed certificate; identity is the
-///   SHA-256 of the certificate's public key, pinned at pairing) -> frames.
+///   TCP over Tailscale -> TLS 1.3, or 1.2 where Windows lacks 1.3 (both sides present a
+///   self-signed certificate) -> frames. Who is connecting is the Tailscale device at the
+///   other end's address.
 ///
 /// A frame is an 8-byte header followed by the payload:
 ///   byte 0     channel (see <see cref="Channel"/>)
@@ -23,7 +24,7 @@ public static class Protocol
 
     public const int DefaultPort = 38417;
 
-    /// <summary>Largest payload accepted from a peer that has not yet proved it is paired.</summary>
+    /// <summary>Largest payload accepted from a peer that has not yet been let in.</summary>
     public const int PreAuthMaxPayload = 1024;
 
     public const int MaxDeviceNameLength = 64;

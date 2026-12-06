@@ -18,8 +18,8 @@ internal enum RowState
 }
 
 /// <summary>
-/// One PC in the address book: a dot for online or offline, its name, where it is, and a
-/// button for the main thing to do with it (connect, or pair if it is not paired yet).
+/// One PC in the address book: a dot for online or offline, its name, where it is, whether
+/// Floo answers there, and a button for the main thing to do with it.
 /// </summary>
 internal sealed class PcRow : TableLayoutPanel
 {
@@ -30,7 +30,7 @@ internal sealed class PcRow : TableLayoutPanel
     private readonly Button _more = new();
     private readonly Action<PcRow> _onPrimary;
 
-    public PcRow(AddressBookEntry entry, Func<int, int> px, Action<PcRow> onPrimary, Action<PcRow, Control>? onMore)
+    public PcRow(AddressBookEntry entry, Func<int, int> px, Action<PcRow> onPrimary, Action<PcRow, Control> onMore)
     {
         Entry = entry;
         _onPrimary = onPrimary;
@@ -92,11 +92,7 @@ internal sealed class PcRow : TableLayoutPanel
         _more.Margin = new Padding(px(6), 0, 0, 0);
         _more.UseVisualStyleBackColor = true;
         _more.AccessibleName = $"More for {entry.Name}";
-        _more.Visible = onMore is not null;
-        if (onMore is not null)
-        {
-            _more.Click += (_, _) => onMore(this, _more);
-        }
+        _more.Click += (_, _) => onMore(this, _more);
 
         Controls.Add(_dot, 0, 0);
         Controls.Add(text, 1, 0);
@@ -126,24 +122,11 @@ internal sealed class PcRow : TableLayoutPanel
     {
         Entry = entry;
         State = state;
-        _name.Text = entry.IsThisPc ? $"{entry.Name}  (this PC)" : entry.Name;
+        _name.Text = entry.Name;
 
-        var where = entry.Address ?? "no address";
-        var presence = entry.Presence switch
-        {
-            Presence.Online => "Online",
-            Presence.Offline => "Offline",
-            _ => "Online status unknown",
-        };
-
-        if (!entry.IsPaired)
-        {
-            _detail.Text = $"{where}  ·  {presence}  ·  not paired yet";
-            _primary.Text = "Pair...";
-            _primary.Enabled = state != RowState.Waiting;
-            _dot.Set(entry.Presence == Presence.Online ? Theme.Online : Theme.Offline, hollow: true);
-            return;
-        }
+        var where = entry.Address;
+        var presence = entry.Presence == Presence.Online ? "Online" : "Offline";
+        var floo = entry.HasFloo == false ? "  ·  Floo not found there" : string.Empty;
 
         switch (state)
         {
@@ -162,16 +145,14 @@ internal sealed class PcRow : TableLayoutPanel
                 break;
 
             default:
-                _detail.Text = $"{where}  ·  {presence}";
-                _primary.Text = entry.IsThisPc ? "Watch" : "Connect";
+                _detail.Text = $"{where}  ·  {presence}{floo}";
+                _primary.Text = "Connect";
                 _primary.Enabled = state == RowState.Idle;
+
+                // Solid green: online with Floo answering. Hollow: online, Floo not (yet) seen there.
                 _dot.Set(
-                    entry.Presence switch
-                    {
-                        Presence.Online => Theme.Online,
-                        _ => Theme.Offline,
-                    },
-                    hollow: entry.Presence == Presence.Unknown);
+                    entry.Presence == Presence.Online ? Theme.Online : Theme.Offline,
+                    hollow: entry.Presence == Presence.Online && entry.HasFloo != true);
                 break;
         }
 

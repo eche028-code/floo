@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Floo.Core.Net;
 using Floo.Core.Update;
 using Floo.Core.Wire;
-using static Floo.Tests.PairingAndSessionTests;
+using static Floo.Tests.SessionTests;
 
 namespace Floo.Tests;
 
@@ -200,7 +200,7 @@ public class UpdateTests
             askedBy.Add(viewer);
             return Task.FromResult(new UpdateAnswer(UpdateState.Started, "0.5.0", "0.6.0"));
         });
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var reply = await RequestAsync(laptop);
 
@@ -216,7 +216,7 @@ public class UpdateTests
     {
         await using var host = TestHost.Start("Desktop", update: (_, _) =>
             Task.FromResult(new UpdateAnswer(UpdateState.UpToDate, "0.6.0", "0.6.0")));
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var reply = await RequestAsync(laptop);
 
@@ -233,12 +233,12 @@ public class UpdateTests
             asked = true;
             return Task.FromResult(new UpdateAnswer(UpdateState.Started, "0.5.0", "0.6.0"));
         });
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        host.Viewers.Remove("Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        host.ShutOut(laptop);
 
         var reply = await RequestAsync(laptop);
 
-        Assert.Equal(UpdateReplyStatus.NotPaired, reply.Status);
+        Assert.Equal(UpdateReplyStatus.NotAllowed, reply.Status);
         Assert.False(asked);
     }
 
@@ -247,10 +247,10 @@ public class UpdateTests
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession(), (_, _) =>
             Task.FromResult(new UpdateAnswer(UpdateState.Started, "0.5.0", "0.6.0")));
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        using var office = await PairedViewerAsync(host, "Office");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        using var office = ViewerLetInto(host, "Office");
         await using var session = await ViewerClient.ConnectAsync(
-            laptop.Identity, laptop.Hosts.FindByName("Desktop")!, laptop.Name, new NoEvents());
+            laptop.Identity, laptop.Host("Desktop"), laptop.Name, new NoEvents());
 
         var polite = await RequestAsync(office);
         var insistent = await RequestAsync(office, takeOver: true);
@@ -267,10 +267,10 @@ public class UpdateTests
     {
         await using var host = TestHost.Start("Desktop", update: (_, _) =>
             Task.FromResult(new UpdateAnswer(UpdateState.Started, "0.5.0", "0.6.0")));
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var reply = await ViewerClient.RequestUpdateAsync(
-            laptop.Identity, laptop.Hosts.FindByName("Desktop")!, laptop.Name, takeOver: false, protocolVersion: 99, CancellationToken.None);
+            laptop.Identity, laptop.Host("Desktop"), laptop.Name, takeOver: false, protocolVersion: 99, CancellationToken.None);
 
         Assert.Equal(UpdateReplyStatus.Started, reply.Status);
     }
@@ -279,7 +279,7 @@ public class UpdateTests
     public async Task HostRunByHand_SaysItCannotUpdateItself()
     {
         await using var host = TestHost.Start("Desktop");
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var reply = await RequestAsync(laptop);
 
@@ -292,7 +292,7 @@ public class UpdateTests
     {
         await using var host = TestHost.Start("Desktop", update: (_, _) =>
             Task.FromResult(UpdateAnswer.Fail("Could not reach GitHub (No such host is known).")));
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var reply = await RequestAsync(laptop);
 
@@ -304,10 +304,10 @@ public class UpdateTests
     public async Task EndingTheScreenSession_TellsTheViewerWhy()
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
         var events = new NoEvents();
         await using var session = await ViewerClient.ConnectAsync(
-            laptop.Identity, laptop.Hosts.FindByName("Desktop")!, laptop.Name, events);
+            laptop.Identity, laptop.Host("Desktop"), laptop.Name, events);
 
         host.Listener.EndScreenSession("Floo on this PC is updating to 0.6.0. Connect again in a minute.");
 
@@ -328,15 +328,8 @@ public class UpdateTests
         new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero),
         "Adds the Update button.");
 
-    private static async Task<TestViewer> PairedViewerAsync(TestHost host, string name)
-    {
-        var viewer = new TestViewer(name);
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
-        return viewer;
-    }
-
     private static Task<UpdateReply> RequestAsync(TestViewer viewer, bool takeOver = false) =>
-        ViewerClient.RequestUpdateAsync(viewer.Identity, viewer.Hosts.FindByName("Desktop")!, viewer.Name, takeOver);
+        ViewerClient.RequestUpdateAsync(viewer.Identity, viewer.Host("Desktop"), viewer.Name, takeOver);
 
     /// <summary>Serves a release description and an installer the way GitHub's release links do.</summary>
     private sealed class FakeGitHub(byte[]? envelope, byte[] installer) : HttpMessageHandler

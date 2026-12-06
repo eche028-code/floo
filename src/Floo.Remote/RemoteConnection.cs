@@ -62,7 +62,7 @@ public sealed class RemoteConnection : IAsyncDisposable
     public IReadOnlyList<string> Notes => _notes;
 
     /// <summary>
-    /// Connects to a paired host using this PC's viewer key. Fails with a
+    /// Connects to another PC's host using this PC's viewer key. Fails with a
     /// <see cref="ConnectException"/> that explains itself, including
     /// <see cref="ConnectFailure.Busy"/> when another PC is using the host's screen.
     /// </summary>

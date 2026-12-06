@@ -1,103 +1,94 @@
-using System.Net;
 using Floo.Core.Security;
 
 namespace Floo.Core.Net;
 
 public enum Presence
 {
-    /// <summary>Tailscale could not be asked, or does not know this address.</summary>
-    Unknown,
     Online,
     Offline,
 }
 
-/// <summary>One line of the address book.</summary>
-/// <param name="Name">What to call the PC.</param>
-/// <param name="Address">Where to reach it.</param>
-/// <param name="Host">The paired-host record, or null for a PC on the network that is not paired yet.</param>
-/// <param name="Device">What Tailscale knows about it, or null.</param>
-/// <param name="IsThisPc">True when the entry is the PC the address book is running on.</param>
-public sealed record AddressBookEntry(string Name, string? Address, PeerRecord? Host, TailnetDevice? Device, bool IsThisPc)
+/// <summary>One PC in the address book.</summary>
+/// <param name="Device">What Tailscale knows about it.</param>
+/// <param name="HasFloo">
+/// Whether Floo answered on it when last checked: true, false, or null while nobody has looked
+/// (or it is offline).
+/// </param>
+public sealed record AddressBookEntry(TailnetDevice Device, bool? HasFloo)
 {
-    public bool IsPaired => Host is not null;
+    public string Name => Device.Name;
 
-    public Presence Presence => IsThisPc
-        ? Presence.Online
-        : Device is null ? Presence.Unknown : Device.Online ? Presence.Online : Presence.Offline;
+    public string Address => Device.Address.ToString();
+
+    public Presence Presence => Device.Online ? Presence.Online : Presence.Offline;
 
     /// <summary>A stable key for the entry, for matching it up across refreshes.</summary>
-    public string Key => Host is not null ? $"paired:{Host.KeyHash}" : $"device:{Address}";
+    public string Key => KeyOf(Device);
+
+    /// <summary>Where to connect. No key is pinned: Tailscale vouches for who has the address.</summary>
+    public PeerRecord Host => new() { Name = Device.Name, Address = Address };
+
+    public static string KeyOf(TailnetDevice device) => device.Id.Length > 0 ? device.Id : device.Address.ToString();
 }
 
-/// <param name="Paired">The PCs this one can connect to, in name order.</param>
-/// <param name="Others">Windows PCs on the Tailscale network that are not paired yet; online ones first.</param>
+/// <param name="Pcs">The PCs this one may connect to: online ones first, then by name.</param>
+/// <param name="Hidden">How many more Windows PCs are on the network that the admin panel keeps this PC from connecting to.</param>
 /// <param name="Self">This PC as Tailscale sees it, or null.</param>
-/// <param name="TailnetKnown">False when Tailscale could not be asked, so presence is unknown.</param>
+/// <param name="TailnetKnown">False when Tailscale could not be asked or is not connected.</param>
 public sealed record AddressBookView(
-    IReadOnlyList<AddressBookEntry> Paired,
-    IReadOnlyList<AddressBookEntry> Others,
+    IReadOnlyList<AddressBookEntry> Pcs,
+    int Hidden,
     TailnetDevice? Self,
     bool TailnetKnown);
 
 /// <summary>
-/// Puts together what the address book shows: the paired PCs from this PC's own list, and
-/// whether each is online from Tailscale's device list, plus the Windows PCs on the network
-/// that could be paired. Being on the network grants nothing: connecting still needs pairing.
+/// Puts together what the address book shows: the person's Windows PCs on Tailscale, as the
+/// admin panel's outgoing setting allows, with whether each is online and whether Floo answers there.
 /// </summary>
 public static class AddressBook
 {
-    public static AddressBookView Build(IReadOnlyList<PeerRecord> hosts, TailnetSnapshot? tailnet, string localName)
+    /// <param name="hasFloo">What the last check found, by <see cref="AddressBookEntry.Key"/>.</param>
+    public static AddressBookView Build(
+        TailnetSnapshot? tailnet,
+        AccessSettings settings,
+        IReadOnlyDictionary<string, bool>? hasFloo = null)
     {
-        var devices = new List<TailnetDevice>();
-        if (tailnet is { Running: true })
+        if (tailnet is not { Running: true })
         {
-            if (tailnet.Self is not null)
-            {
-                devices.Add(tailnet.Self);
-            }
-
-            devices.AddRange(tailnet.Peers);
+            return new AddressBookView([], 0, null, TailnetKnown: false);
         }
 
-        var matched = new HashSet<TailnetDevice>();
-        var paired = new List<AddressBookEntry>();
-        foreach (var host in hosts)
-        {
-            var device = Match(host, devices);
-            if (device is not null)
-            {
-                matched.Add(device);
-            }
-
-            var isThisPc = device?.IsSelf == true || string.Equals(host.Name, localName, StringComparison.OrdinalIgnoreCase);
-            paired.Add(new AddressBookEntry(host.Name, host.Address, host, device, isThisPc));
-        }
-
-        paired.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-
-        var others = devices
-            .Where(d => !d.IsSelf && d.IsWindows && !matched.Contains(d))
+        var pcs = tailnet.Peers.Where(p => p.IsNetworkPc).ToList();
+        var allowed = AccessRules.Reachable(settings, tailnet)
             .OrderByDescending(d => d.Online)
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(d => new AddressBookEntry(d.Name, d.Address.ToString(), null, d, IsThisPc: false))
+            .Select(d => new AddressBookEntry(d, hasFloo is not null && hasFloo.TryGetValue(AddressBookEntry.KeyOf(d), out var found) ? found : null))
             .ToList();
 
-        return new AddressBookView(paired, others, tailnet is { Running: true } ? tailnet.Self : null, tailnet is { Running: true });
+        return new AddressBookView(allowed, pcs.Count - allowed.Count, tailnet.Self, TailnetKnown: true);
     }
+}
 
-    /// <summary>The device at the host's address; failing that, the one device with the host's name.</summary>
-    private static TailnetDevice? Match(PeerRecord host, List<TailnetDevice> devices)
+/// <summary>Finds out whether Floo answers on a PC, without saying anything to it.</summary>
+public static class FlooProbe
+{
+    /// <summary>
+    /// Opens Floo's port and closes it again at once. Floo's host ignores such a connection
+    /// without logging it. True when something accepted the connection.
+    /// </summary>
+    public static async Task<bool> AnswersAsync(System.Net.IPAddress address, int port, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        if (IPAddress.TryParse(host.Address, out var address))
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        using var tcp = new System.Net.Sockets.TcpClient(address.AddressFamily);
+        try
         {
-            var byAddress = devices.FirstOrDefault(d => d.Address.Equals(address));
-            if (byAddress is not null)
-            {
-                return byAddress;
-            }
+            await tcp.ConnectAsync(address, port, deadline.Token).ConfigureAwait(false);
+            return true;
         }
-
-        var byName = devices.Where(d => d.IsCalled(host.Name)).Take(2).ToList();
-        return byName.Count == 1 ? byName[0] : null;
+        catch (Exception e) when (e is System.Net.Sockets.SocketException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 }

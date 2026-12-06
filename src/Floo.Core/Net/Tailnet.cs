@@ -12,9 +12,30 @@ namespace Floo.Core.Net;
 /// <param name="Os">The operating system Tailscale reports, such as "windows".</param>
 /// <param name="Online">Whether Tailscale currently sees it as connected.</param>
 /// <param name="IsSelf">True for this PC.</param>
-public sealed record TailnetDevice(string Name, string? DnsName, IPAddress Address, string Os, bool Online, bool IsSelf)
+/// <param name="Id">Tailscale's stable ID for the device. It survives renames and address changes.</param>
+/// <param name="IsShared">True for a device shared in from somebody else's Tailscale network.</param>
+/// <param name="RoutesOthers">
+/// True for a subnet router: traffic it forwards from other machines arrives with its address,
+/// so a connection from it says nothing about which machine is really at the other end.
+/// </param>
+public sealed record TailnetDevice(
+    string Name,
+    string? DnsName,
+    IPAddress Address,
+    string Os,
+    bool Online,
+    bool IsSelf,
+    string Id = "",
+    bool IsShared = false,
+    bool RoutesOthers = false)
 {
     public bool IsWindows => string.Equals(Os, "windows", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// One of this person's own Windows PCs: the kind of device Floo connects to and lets in.
+    /// Phones, Linux gateways, shared-in devices and subnet routers are not.
+    /// </summary>
+    public bool IsNetworkPc => IsWindows && !IsShared && !RoutesOthers;
 
     /// <summary>True when <paramref name="name"/> is this device's computer name or the first part of its MagicDNS name.</summary>
     public bool IsCalled(string name) =>
@@ -25,7 +46,19 @@ public sealed record TailnetDevice(string Name, string? DnsName, IPAddress Addre
 /// <param name="Running">False when Tailscale is installed but stopped or signed out.</param>
 /// <param name="Self">This PC, when Tailscale knows it.</param>
 /// <param name="Peers">The other devices on the network.</param>
-public sealed record TailnetSnapshot(bool Running, TailnetDevice? Self, IReadOnlyList<TailnetDevice> Peers);
+public sealed record TailnetSnapshot(bool Running, TailnetDevice? Self, IReadOnlyList<TailnetDevice> Peers)
+{
+    /// <summary>The device, this PC included, that has <paramref name="address"/>, or null.</summary>
+    public TailnetDevice? Find(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        return Self?.Address.Equals(address) == true ? Self : Peers.FirstOrDefault(p => p.Address.Equals(address));
+    }
+}
 
 /// <summary>
 /// Reads the device list from the Tailscale program on this PC. Nothing is sent to any other
@@ -141,16 +174,18 @@ public static class Tailnet
         }
 
         IPAddress? address = null;
+        var own = new List<IPAddress>();
         if (element.TryGetProperty("TailscaleIPs", out var addresses) && addresses.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in addresses.EnumerateArray())
             {
-                if (item.ValueKind == JsonValueKind.String &&
-                    IPAddress.TryParse(item.GetString(), out var parsed) &&
-                    TailscaleAddress.IsTailscale(parsed))
+                if (item.ValueKind == JsonValueKind.String && IPAddress.TryParse(item.GetString(), out var parsed))
                 {
-                    address = parsed;
-                    break;
+                    own.Add(parsed);
+                    if (address is null && TailscaleAddress.IsTailscale(parsed))
+                    {
+                        address = parsed;
+                    }
                 }
             }
         }
@@ -168,13 +203,54 @@ public static class Tailnet
         }
 
         var online = element.TryGetProperty("Online", out var onlineElement) && onlineElement.ValueKind == JsonValueKind.True;
+        var shared = element.TryGetProperty("ShareeNode", out var sharee) && sharee.ValueKind == JsonValueKind.True;
         return new TailnetDevice(
             Wire.DeviceNames.Clean(name),
             string.IsNullOrEmpty(dnsName) ? null : dnsName,
             address,
             Text(element, "OS") ?? string.Empty,
             online || isSelf,
-            isSelf);
+            isSelf,
+            Text(element, "ID") ?? string.Empty,
+            shared,
+            RoutesOthers(element, own));
+    }
+
+    /// <summary>
+    /// True when the device carries traffic for addresses other than its own: a subnet router.
+    /// Tailscale lists those routes as the device's primary routes, and as allowed addresses wider
+    /// than the device's own.
+    /// </summary>
+    private static bool RoutesOthers(JsonElement element, List<IPAddress> own)
+    {
+        if (element.TryGetProperty("PrimaryRoutes", out var routes) &&
+            routes.ValueKind == JsonValueKind.Array &&
+            routes.GetArrayLength() > 0)
+        {
+            return true;
+        }
+
+        if (!element.TryGetProperty("AllowedIPs", out var allowed) || allowed.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var item in allowed.EnumerateArray())
+        {
+            var text = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+            if (text is null || !IPNetwork.TryParse(text, out var network))
+            {
+                continue;
+            }
+
+            var single = network.PrefixLength == (network.BaseAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128);
+            if (!single || !own.Contains(network.BaseAddress))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? Text(JsonElement element, string property) =>

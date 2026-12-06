@@ -19,9 +19,6 @@ internal static class HostCli
         Windows, before anyone signs in. These commands talk to it. They need administrator
         rights and ask for them when run from an ordinary window.
 
-          floo-host pair
-              Let one new viewer connect: prints the one-time code it needs.
-
           floo-host status | logs [--lines <n>] | doctor
               status: what the running host reports. logs: its recent log lines.
               doctor: check the Windows and Tailscale settings a restart depends on. Changes nothing.
@@ -30,13 +27,14 @@ internal static class HostCli
               Remove Floo from this PC: the service, the firewall rule, the policy change, the
               Installed apps entry, the Start Menu entries and the program files.
 
+          floo-host reset-password
+              Remove a forgotten admin panel password, so that the next person to open Floo's
+              admin panel chooses a new one. Needs administrator rights.
+
+        Who may connect, and which PCs this one may connect to, is set in Floo's admin panel:
+        open Floo and choose "Admin panel".
+
         Any time:
-
-          floo-host list
-              Show paired viewers.
-
-          floo-host revoke <name>
-              Remove a paired viewer. Takes effect on its next connection.
 
           floo-host check [--frames <n>] [--mbps <n>]
               Test screen capture, compression, input and the clipboard on this PC and report.
@@ -44,10 +42,10 @@ internal static class HostCli
 
         Without installing:
 
-          floo-host run [--pair] [--view-only] [--no-clipboard] [--bind <ip>] [--port <n>]
+          floo-host run [--view-only] [--no-clipboard] [--bind <ip>] [--port <n>]
               Share this PC while this window stays open and you are signed in. It cannot show
-              the login screen, the lock screen or UAC prompts; only the service can.
-              With --pair, also print a one-time code for a new viewer.
+              the login screen, the lock screen or UAC prompts; only the service can. Every
+              Windows PC on your Tailscale network may connect.
         """;
 
     private static string[] _arguments = [];
@@ -67,7 +65,7 @@ internal static class HostCli
         var code = await DispatchAsync(command, args[1..]);
 
         // Opened from the Start Menu, these would vanish before their answer could be read.
-        if (command is "pair" or "doctor" or "status" or "logs" or "list" or "revoke" or "check")
+        if (command is "doctor" or "status" or "logs" or "reset-password" or "check")
         {
             ConsoleWindow.PauseIfOwn();
         }
@@ -82,18 +80,16 @@ internal static class HostCli
             string[] serving = ["view-only", "no-clipboard"];
             return command switch
             {
-                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair", .. serving], ["bind", "port"])),
+                "run" => await ServeAsync(CommandLine.Parse(rest, serving, ["bind", "port"])),
                 "agent" => await AgentAsync(CommandLine.Parse(rest, serving, ["bind", "port"])),
                 "service" => RunService(rest),
                 "install" => Installer.ExplainInstall(),
                 "register" => Installer.Register(CommandLine.Parse(rest, [.. serving, "no-sas", "keep-settings"], ["allow-from", "port"])),
                 "uninstall" => Installer.Uninstall(_arguments, quiet: rest.Contains("--quiet")),
                 "doctor" => Doctor.Run(),
-                "pair" => Pair(),
                 "status" => Status(),
                 "logs" => Logs(CommandLine.Parse(rest, [], ["lines"])),
-                "list" => List(CommandLine.Parse(rest, [], [])),
-                "revoke" => Revoke(CommandLine.Parse(rest, [], [])),
+                "reset-password" => await ResetPasswordAsync(),
                 "check" => HostCheck.Run(CommandLine.Parse(rest, [], ["frames", "mbps"])),
                 "check-clipboard" => HostCheck.RunClipboardIsolated(),
                 var other => throw new UsageException($"Unknown command \"{other}\"."),
@@ -152,23 +148,14 @@ internal static class HostCli
             return 0;
         }
 
+        Console.WriteLine($"Listening on {endpoint}.");
         Console.WriteLine(hostOptions.AllowInput
-            ? "Paired viewers can see this screen and use its keyboard and mouse."
-            : "View-only: paired viewers can see this screen but cannot control it.");
+            ? "Your Windows PCs on Tailscale can see this screen and use its keyboard and mouse."
+            : "View-only: your Windows PCs on Tailscale can see this screen but cannot control it.");
         Console.WriteLine(hostOptions.AllowClipboard
             ? "Clipboard: text and pictures copied on either PC are shared during a session."
             : "Clipboard: not shared.");
         Console.WriteLine("Running as an app: the login screen, lock screen and UAC prompts cannot be shown. Install the service for those.");
-
-        if (options.Has("pair") && runtime.OpenPairing(TimeSpan.FromMinutes(5)) is { } window)
-        {
-            PrintPairing(endpoint.Address.ToString(), endpoint.Port, window.Code, 5);
-            _ = window.Completion.ContinueWith(
-                finished => Log(finished.Result is { } viewer
-                    ? $"Pairing is closed. \"{viewer.Name}\" can now connect."
-                    : "Pairing closed without a new device."),
-                TaskScheduler.Default);
-        }
 
         Console.WriteLine("Press Ctrl+C to stop.");
         await running;
@@ -239,32 +226,6 @@ internal static class HostCli
             underService);
     }
 
-    private static int Pair()
-    {
-        var reply = ControlClient.Send("PAIR", out var problem, fields =>
-        {
-            switch (fields[0])
-            {
-                case "OK" when fields.Length >= 5:
-                    PrintPairing(fields[1], int.Parse(fields[2]), fields[3], int.Parse(fields[4]));
-                    Console.WriteLine("Waiting for the other PC. Ctrl+C closes pairing.");
-                    break;
-                case "DONE":
-                    Console.WriteLine(fields.Length > 1 && fields[1].Length > 0
-                        ? $"Paired with \"{fields[1]}\". It can now connect."
-                        : "Pairing closed without a new device.");
-                    break;
-            }
-        });
-
-        if (reply is null)
-        {
-            return Unreachable(problem);
-        }
-
-        return reply.Ok ? 0 : Fail($"The host could not open pairing: {string.Join(' ', reply.Fields)}.");
-    }
-
     private static int Status()
     {
         var reply = ControlClient.Send("STATUS", out var problem);
@@ -298,88 +259,22 @@ internal static class HostCli
         return 0;
     }
 
-    private static int List(CommandLine options)
+    /// <summary>Clears a forgotten admin password. The service does it only for an administrator with full rights.</summary>
+    private static async Task<int> ResetPasswordAsync()
     {
-        if (options.Positionals.Count > 0)
+        if (!Installer.IsElevated())
         {
-            throw new UsageException("list takes no arguments.");
+            return Elevation.RunAgain(_arguments);
         }
 
-        // Ask the running host if there is one: the service keeps its own list, which only it can read.
-        var rows = new List<(string Name, DateTimeOffset PairedAt, string Key)>();
-        var reply = ControlClient.Send("LIST", out var problem);
-        if (reply is not null)
+        var reply = await LocalAccess.ResetPasswordAsync();
+        if (!reply.Ok)
         {
-            foreach (var line in reply.Lines)
-            {
-                var fields = line.Split('\t');
-                if (fields.Length == 3 && DateTimeOffset.TryParse(fields[1], out var when))
-                {
-                    rows.Add((fields[0], when, fields[2]));
-                }
-            }
-        }
-        else if (problem == "not running")
-        {
-            foreach (var peer in OpenOwnViewers().Peers)
-            {
-                rows.Add((peer.Name, peer.PairedAt, peer.KeyHash[..16]));
-            }
-        }
-        else
-        {
-            return Unreachable(problem);
+            return Fail(reply.Error ?? "The password could not be reset.");
         }
 
-        if (rows.Count == 0)
-        {
-            Console.WriteLine("No paired viewers. Run \"floo-host pair\" to add one.");
-            return 0;
-        }
-
-        foreach (var (name, pairedAt, key) in rows)
-        {
-            Console.WriteLine($"{name,-24} paired {pairedAt.LocalDateTime:yyyy-MM-dd HH:mm}  key {key}");
-        }
-
+        Console.WriteLine("The admin panel's password is removed. The next person to open Floo's admin panel on this PC sets a new one.");
         return 0;
-    }
-
-    private static int Revoke(CommandLine options)
-    {
-        if (options.Positionals.Count != 1)
-        {
-            throw new UsageException("revoke needs the viewer's name. See \"floo-host list\".");
-        }
-
-        var name = options.Positionals[0];
-        var reply = ControlClient.Send($"REVOKE\t{name}", out var problem);
-        if (reply is null && problem != "not running")
-        {
-            return Unreachable(problem);
-        }
-
-        var removed = reply?.Ok ?? OpenOwnViewers().Remove(name);
-        if (!removed)
-        {
-            return Fail($"No paired viewer is called \"{name}\".");
-        }
-
-        Console.WriteLine($"Revoked \"{name}\". It can no longer connect.");
-        return 0;
-    }
-
-    private static TrustStore OpenOwnViewers() =>
-        TrustStore.Open(Path.Combine(AppPaths.DataDirectory("host"), "viewers.json"));
-
-    private static void PrintPairing(string address, int port, string code, int minutes)
-    {
-        var portHint = port == Protocol.DefaultPort ? string.Empty : $" --port {port}";
-        Console.WriteLine();
-        Console.WriteLine($"Pairing is open for {minutes} minutes. On the other PC, run:");
-        Console.WriteLine();
-        Console.WriteLine($"  floo-viewer pair {address} {code}{portHint}");
-        Console.WriteLine();
     }
 
     private static string Explain(string? problem) => problem switch

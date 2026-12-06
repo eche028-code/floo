@@ -3,180 +3,121 @@ using System.Net;
 using Floo.Core.Net;
 using Floo.Core.Security;
 using Floo.Core.Update;
+using Floo.Core.Wire;
 
 namespace Floo.Tests;
 
 /// <summary>
-/// Real TLS connections over loopback between a host and one or more viewers,
-/// each with its own key and its own paired-device list.
+/// Real TLS connections over loopback between a host and one or more viewers, each with its own
+/// key. On loopback every viewer comes from the same address, so instead of Tailscale's device
+/// list the test host lets viewers in by key, through <see cref="TestHost.LetIn"/>.
 /// </summary>
-public class PairingAndSessionTests
+public class SessionTests
 {
     [Fact]
-    public async Task PairOnce_ThenConnectAndPingWithoutACode()
+    public async Task ViewerLetIn_ConnectsAndPings()
     {
         await using var host = TestHost.Start("Desktop");
         using var viewer = new TestViewer("Laptop");
-
-        var window = host.Listener.OpenPairing(TimeSpan.FromMinutes(1));
-        var paired = await viewer.PairAsync(host, window.Code);
-
-        Assert.Equal("Desktop", paired.Name);
-        Assert.Equal("Laptop", (await window.Completion)?.Name);
-        Assert.False(window.IsOpen);
+        host.LetIn(viewer);
 
         await using var session = await viewer.ConnectAsync("Desktop");
+
         Assert.Equal("Desktop", session.HostName);
         Assert.InRange((await session.PingAsync()).TotalSeconds, 0, 5);
         Assert.InRange((await session.PingAsync()).TotalSeconds, 0, 5);
+        Assert.Contains(host.Log, line => line.Contains("\"Laptop\" connected from"));
     }
 
     [Fact]
-    public async Task UnpairedViewer_IsRefused()
+    public async Task ViewerNotLetIn_IsRefused_AndToldWhereThatIsSet()
     {
         await using var host = TestHost.Start("Desktop");
         using var stranger = new TestViewer("Stranger");
 
-        // The stranger knows where the host is and even its real key, but was never paired.
-        var record = host.AsSeenByAViewer();
+        // The stranger knows where the host is and even its real key, but the host does not let it in.
         var error = await Assert.ThrowsAsync<ConnectException>(
-            () => ViewerClient.ConnectAsync(stranger.Identity, record, stranger.Name));
+            () => ViewerClient.ConnectAsync(stranger.Identity, host.AsSeenByAViewer(pinned: true), stranger.Name));
 
-        Assert.Equal(ConnectFailure.NotPaired, error.Reason);
+        Assert.Equal(ConnectFailure.NotAllowed, error.Reason);
+        Assert.Contains("admin panel on Desktop", error.Message);
+        Assert.Contains(host.Log, line => line.Contains("refused \"Stranger\": not let in by this test"));
     }
 
     [Fact]
-    public async Task WrongCode_IsRejected_AndPairingClosesAfterTooManyGuesses()
+    public async Task AccessTakenAway_AppliesFromTheNextConnection()
     {
         await using var host = TestHost.Start("Desktop");
         using var viewer = new TestViewer("Laptop");
-        var window = host.Listener.OpenPairing(TimeSpan.FromMinutes(1), maxAttempts: 3);
-
-        // Right host fingerprint, wrong secret: what a guesser on the network could send.
-        var real = ParseCode(window.Code);
-        var guess = new PairingCode(real.HostFingerprint, new byte[PairingCode.SecretBytes]).ToString();
-
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            var error = await Assert.ThrowsAsync<ConnectException>(() => viewer.PairAsync(host, guess));
-            Assert.Equal(ConnectFailure.WrongCode, error.Reason);
-        }
-
-        Assert.False(window.IsOpen);
-        Assert.Null(await window.Completion);
-
-        // Even the correct code is useless once the window has closed.
-        var late = await Assert.ThrowsAsync<ConnectException>(() => viewer.PairAsync(host, window.Code));
-        Assert.Equal(ConnectFailure.PairingClosed, late.Reason);
-        Assert.Empty(host.Viewers.Peers);
-    }
-
-    [Fact]
-    public async Task CodeFromAnotherHost_FailsBeforeTheSecretIsSent()
-    {
-        await using var realHost = TestHost.Start("Desktop");
-        await using var impostor = TestHost.Start("Desktop");
-        using var viewer = new TestViewer("Laptop");
-
-        var realWindow = realHost.Listener.OpenPairing(TimeSpan.FromMinutes(1));
-        var impostorWindow = impostor.Listener.OpenPairing(TimeSpan.FromMinutes(1));
-
-        // The viewer holds the real host's code but has been steered to the impostor's address.
-        var error = await Assert.ThrowsAsync<ConnectException>(() => viewer.PairAsync(impostor, realWindow.Code));
-
-        Assert.Equal(ConnectFailure.HostIdentityMismatch, error.Reason);
-        Assert.Equal(0, impostorWindow.FailedAttempts); // the impostor never saw a secret to test
-        Assert.True(realWindow.IsOpen);
-        Assert.Empty(viewer.Hosts.Peers);
-    }
-
-    [Fact]
-    public async Task PairedViewer_RefusesAnImpostorAtTheHostsAddress()
-    {
-        await using var realHost = TestHost.Start("Desktop");
-        await using var impostor = TestHost.Start("Desktop");
-        using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(realHost, realHost.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
-
-        // Same pinned key, but the address now leads to a different machine.
-        var redirected = viewer.Hosts.FindByName("Desktop")! with { Port = impostor.EndPoint.Port };
-        var error = await Assert.ThrowsAsync<ConnectException>(
-            () => ViewerClient.ConnectAsync(viewer.Identity, redirected, viewer.Name));
-
-        Assert.Equal(ConnectFailure.HostIdentityMismatch, error.Reason);
-    }
-
-    [Fact]
-    public async Task PairingCode_WorksOnlyOnce()
-    {
-        await using var host = TestHost.Start("Desktop");
-        using var first = new TestViewer("Laptop");
-        using var second = new TestViewer("Tablet");
-        var window = host.Listener.OpenPairing(TimeSpan.FromMinutes(1));
-
-        await first.PairAsync(host, window.Code);
-        var error = await Assert.ThrowsAsync<ConnectException>(() => second.PairAsync(host, window.Code));
-
-        Assert.Equal(ConnectFailure.PairingClosed, error.Reason);
-        Assert.Equal("Laptop", Assert.Single(host.Viewers.Peers).Name);
-    }
-
-    [Fact]
-    public async Task PairingCode_Expires()
-    {
-        await using var host = TestHost.Start("Desktop");
-        using var viewer = new TestViewer("Laptop");
-        var window = host.Listener.OpenPairing(TimeSpan.FromMilliseconds(50));
-
-        Assert.Null(await window.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
-        var error = await Assert.ThrowsAsync<ConnectException>(() => viewer.PairAsync(host, window.Code));
-
-        Assert.Equal(ConnectFailure.PairingClosed, error.Reason);
-    }
-
-    [Fact]
-    public async Task WithoutAnOpenWindow_NobodyCanPair()
-    {
-        await using var host = TestHost.Start("Desktop");
-        using var viewer = new TestViewer("Laptop");
-        var madeUp = PairingCode.Create(host.Identity.KeyHash).ToString();
-
-        var error = await Assert.ThrowsAsync<ConnectException>(() => viewer.PairAsync(host, madeUp));
-
-        Assert.Equal(ConnectFailure.PairingClosed, error.Reason);
-    }
-
-    [Fact]
-    public async Task RevokedViewer_IsRefusedOnItsNextConnection()
-    {
-        await using var host = TestHost.Start("Desktop");
-        using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
         await using (await viewer.ConnectAsync("Desktop"))
         {
         }
 
-        // Revoke through a second store instance, as the separate "revoke" command does.
-        Assert.True(TrustStore.Open(host.ViewersPath).Remove("Laptop"));
+        host.ShutOut(viewer);
 
         var error = await Assert.ThrowsAsync<ConnectException>(() => viewer.ConnectAsync("Desktop"));
-        Assert.Equal(ConnectFailure.NotPaired, error.Reason);
+        Assert.Equal(ConnectFailure.NotAllowed, error.Reason);
     }
 
     [Fact]
-    public async Task TwoViewers_CanBePairedAndConnectedAtTheSameTime()
+    public async Task AnOlderFlooTryingToPair_IsToldPairingIsClosed()
+    {
+        await using var host = TestHost.Start("Desktop");
+        using var older = new TestViewer("Old laptop");
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(host.EndPoint);
+        var link = await SecureTransport.ConnectAsync(tcp.GetStream(), older.Identity, _ => true, CancellationToken.None);
+        await using var stream = link.Stream;
+        var connection = new FrameConnection(stream);
+
+        await connection.WriteControlAsync(ControlType.Hello, new Hello(Protocol.Version, HelloMode.Pair, "Old laptop", "0.5.0").Encode());
+        var answer = await connection.ReadAsync(Protocol.PreAuthMaxPayload);
+
+        Assert.Equal(HelloStatus.PairingClosed, HelloAck.Decode(answer.Payload.Span).Status);
+        Assert.Contains(host.Log, line => line.Contains("tried to pair, which Floo no longer does"));
+    }
+
+    [Fact]
+    public async Task APortCheck_IsAnsweredWithoutALogLine()
+    {
+        await using var host = TestHost.Start("Desktop");
+
+        Assert.True(await FlooProbe.AnswersAsync(host.EndPoint.Address, host.EndPoint.Port, TimeSpan.FromSeconds(3)));
+        await Task.Delay(300);
+
+        Assert.Empty(host.Log);
+    }
+
+    [Fact]
+    public async Task ViewerWithAPinnedKey_RefusesAnImpostorAtTheHostsAddress()
+    {
+        await using var realHost = TestHost.Start("Desktop");
+        await using var impostor = TestHost.Start("Desktop");
+        using var viewer = new TestViewer("Laptop");
+        impostor.LetIn(viewer);
+
+        // The viewer expects the real host's key, but the address leads to a different machine.
+        var redirected = realHost.AsSeenByAViewer(pinned: true) with { Port = impostor.EndPoint.Port };
+        var error = await Assert.ThrowsAsync<ConnectException>(
+            () => ViewerClient.ConnectAsync(viewer.Identity, redirected, viewer.Name));
+
+        Assert.Equal(ConnectFailure.HostIdentityMismatch, error.Reason);
+        Assert.DoesNotContain(impostor.Log, line => line.Contains("connected from"));
+    }
+
+    [Fact]
+    public async Task TwoViewers_CanBeConnectedAtTheSameTime()
     {
         await using var host = TestHost.Start("Desktop");
         using var laptop = new TestViewer("Laptop");
         using var tablet = new TestViewer("Tablet");
-        await laptop.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
-        await tablet.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(laptop);
+        host.LetIn(tablet);
 
         await using var a = await laptop.ConnectAsync("Desktop");
         await using var b = await tablet.ConnectAsync("Desktop");
         await Task.WhenAll(a.PingAsync(), b.PingAsync());
-
-        Assert.Equal(2, host.Viewers.Peers.Count);
     }
 
     [Fact]
@@ -186,7 +127,6 @@ public class PairingAndSessionTests
         var nowhere = new PeerRecord
         {
             Name = "Gone",
-            KeyHash = new string('A', 64),
             Address = "127.0.0.1",
             Port = FreeLoopbackPort(),
         };
@@ -275,12 +215,6 @@ public class PairingAndSessionTests
         }
     }
 
-    private static PairingCode ParseCode(string text)
-    {
-        Assert.True(PairingCode.TryParse(text, out var code));
-        return code;
-    }
-
     private static int FreeLoopbackPort()
     {
         var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
@@ -290,10 +224,37 @@ public class PairingAndSessionTests
         return port;
     }
 
+    /// <summary>A viewer that the host lets in and that knows where the host is.</summary>
+    internal static TestViewer ViewerLetInto(TestHost host, string name)
+    {
+        var viewer = new TestViewer(name);
+        host.LetIn(viewer);
+        return viewer;
+    }
+
+    /// <summary>Lets in the viewers it has been told about, by the key each proves it holds.</summary>
+    internal sealed class TestAccess : IViewerAccess
+    {
+        private readonly ConcurrentDictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Allow(byte[] keyHash, string name) => _names[Convert.ToHexString(keyHash)] = name;
+
+        public void Remove(byte[] keyHash) => _names.TryRemove(Convert.ToHexString(keyHash), out _);
+
+        public Task<ViewerAdmission> AdmitAsync(IPAddress remote, byte[] keyHash, CancellationToken cancellationToken)
+        {
+            var hex = Convert.ToHexString(keyHash);
+            return Task.FromResult(_names.TryGetValue(hex, out var name)
+                ? new ViewerAdmission(new PeerRecord { Name = name, KeyHash = hex, Address = remote.ToString() }, null)
+                : ViewerAdmission.Refuse("not let in by this test"));
+        }
+    }
+
     internal sealed class TestHost : IAsyncDisposable
     {
         private readonly TempDirectory _directory = new();
         private readonly CancellationTokenSource _stop = new();
+        private readonly TestAccess _access = new();
         private Task _running = Task.CompletedTask;
 
         private TestHost(
@@ -303,11 +264,8 @@ public class PairingAndSessionTests
         {
             Name = name;
             Identity = DeviceIdentity.LoadOrCreate(_directory.Path, "host");
-            ViewersPath = Path.Combine(_directory.Path, "viewers.json");
-            Viewers = TrustStore.Open(ViewersPath);
-            Listener = new HostListener(Identity, Viewers, name, Log.Enqueue)
+            Listener = new HostListener(Identity, _access, name, Log.Enqueue)
             {
-                WrongCodeDelay = TimeSpan.Zero,
                 SessionFactory = sessionFactory,
                 UpdateRequested = update,
             };
@@ -316,10 +274,6 @@ public class PairingAndSessionTests
         public string Name { get; }
 
         public DeviceIdentity Identity { get; }
-
-        public string ViewersPath { get; }
-
-        public TrustStore Viewers { get; }
 
         public HostListener Listener { get; }
 
@@ -338,11 +292,23 @@ public class PairingAndSessionTests
             return host;
         }
 
-        /// <summary>The record a correctly paired viewer would hold for this host.</summary>
-        public PeerRecord AsSeenByAViewer() => new()
+        /// <summary>Lets the viewer in, as the admin panel would, and tells the viewer where this host is.</summary>
+        public void LetIn(TestViewer viewer)
+        {
+            _access.Allow(viewer.Identity.KeyHash, viewer.Name);
+            viewer.Know(this);
+        }
+
+        public void ShutOut(TestViewer viewer) => _access.Remove(viewer.Identity.KeyHash);
+
+        /// <summary>
+        /// The record a viewer holds for this host: as the address book makes it, without a key;
+        /// or with <paramref name="pinned"/>, expecting this host's own key.
+        /// </summary>
+        public PeerRecord AsSeenByAViewer(bool pinned = false) => new()
         {
             Name = Name,
-            KeyHash = Identity.KeyHashHex,
+            KeyHash = pinned ? Identity.KeyHashHex : string.Empty,
             Address = EndPoint.Address.ToString(),
             Port = EndPoint.Port,
         };
@@ -360,25 +326,24 @@ public class PairingAndSessionTests
     internal sealed class TestViewer : IDisposable
     {
         private readonly TempDirectory _directory = new();
+        private readonly ConcurrentDictionary<string, PeerRecord> _hosts = new(StringComparer.OrdinalIgnoreCase);
 
         public TestViewer(string name)
         {
             Name = name;
             Identity = DeviceIdentity.LoadOrCreate(_directory.Path, "viewer");
-            Hosts = TrustStore.Open(Path.Combine(_directory.Path, "hosts.json"));
         }
 
         public string Name { get; }
 
         public DeviceIdentity Identity { get; }
 
-        public TrustStore Hosts { get; }
+        public void Know(TestHost host) => _hosts[host.Name] = host.AsSeenByAViewer();
 
-        public Task<PeerRecord> PairAsync(TestHost host, string code) =>
-            ViewerClient.PairAsync(Identity, Hosts, Name, host.EndPoint.Address.ToString(), host.EndPoint.Port, code);
+        public PeerRecord Host(string name) => _hosts[name];
 
         public Task<ViewerSession> ConnectAsync(string hostName, IViewerEvents? events = null) =>
-            ViewerClient.ConnectAsync(Identity, Hosts.FindByName(hostName)!, Name, events);
+            ViewerClient.ConnectAsync(Identity, Host(hostName), Name, events);
 
         public void Dispose()
         {

@@ -10,7 +10,6 @@ namespace Floo.Core.Net;
 
 public enum ConnectFailure
 {
-    InvalidCode,
     Unreachable,
     TimedOut,
     HostIdentityMismatch,
@@ -22,9 +21,9 @@ public enum ConnectFailure
     SecureConnectionFailed,
 
     VersionMismatch,
-    NotPaired,
-    PairingClosed,
-    WrongCode,
+
+    /// <summary>The host's admin panel does not let this PC connect.</summary>
+    NotAllowed,
 
     /// <summary>Another viewer is using the host's screen. See <see cref="ConnectException.InUseBy"/>.</summary>
     Busy,
@@ -49,88 +48,13 @@ public sealed class ConnectException(ConnectFailure reason, string message, Exce
     public bool HostIsOlder => HostProtocol is { } theirs && theirs < Protocol.Version;
 }
 
-/// <summary>The viewer's side of pairing and connecting.</summary>
+/// <summary>The viewer's side of connecting.</summary>
 public static class ViewerClient
 {
     /// <summary>
-    /// Redeems a pairing code shown by the host at <paramref name="address"/> and remembers that host.
-    /// </summary>
-    public static async Task<PeerRecord> PairAsync(
-        DeviceIdentity identity,
-        TrustStore hosts,
-        string deviceName,
-        string address,
-        int port,
-        string codeText,
-        CancellationToken cancellationToken = default)
-    {
-        if (!PairingCode.TryParse(codeText, out var code))
-        {
-            throw new ConnectException(
-                ConnectFailure.InvalidCode,
-                "That is not a pairing code. It should be 24 letters and digits, as shown by the host.");
-        }
-
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Protocol.HandshakeTimeout);
-        var ct = deadline.Token;
-
-        try
-        {
-            var (tcp, link) = await OpenAsync(
-                identity,
-                address,
-                port,
-                key => code.MatchesHost(key),
-                $"The PC at {address}:{port} is not the host that issued this code. Check the address and the code.",
-                ct).ConfigureAwait(false);
-
-            using (tcp)
-            await using (link.Stream.ConfigureAwait(false))
-            {
-                var connection = new FrameConnection(link.Stream);
-                var ack = await HelloAsync(connection, HelloMode.Pair, ScreenClaim.None, deviceName, ct).ConfigureAwait(false);
-
-                // Safe to send the secret now: the handshake proved this is the host named in the code.
-                await connection.WriteControlAsync(
-                    ControlType.PairRequest, new PairRequest(code.Secret).Encode(), ct).ConfigureAwait(false);
-
-                var frame = await connection.ReadAsync(Protocol.PreAuthMaxPayload, ct).ConfigureAwait(false);
-                if (frame.Channel != Channel.Control || frame.Type != (byte)ControlType.PairResult)
-                {
-                    throw new ProtocolException("Expected a pairing result.");
-                }
-
-                switch (PairResult.Decode(frame.Payload.Span).Status)
-                {
-                    case PairStatus.Accepted:
-                        break;
-                    case PairStatus.WrongCode:
-                        throw new ConnectException(ConnectFailure.WrongCode, "The host rejected the code. Check it and try again.");
-                    default:
-                        throw new ConnectException(ConnectFailure.PairingClosed, PairingClosedMessage);
-                }
-
-                return hosts.Add(
-                    new PeerRecord
-                    {
-                        Name = ack.DeviceName,
-                        KeyHash = Convert.ToHexString(link.PeerKeyHash),
-                        PairedAt = DateTimeOffset.UtcNow,
-                        Address = address,
-                        Port = port,
-                    },
-                    replaceSameName: true);
-            }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new ConnectException(ConnectFailure.TimedOut, $"Timed out talking to {address}:{port}.");
-        }
-    }
-
-    /// <summary>
-    /// Opens a session with a host paired earlier. No code is needed.
+    /// Opens a session with a host. When <paramref name="host"/> has a key hash, the host must
+    /// prove it holds that key; without one, any key is accepted, since Tailscale already vouches
+    /// for which device has the address.
     /// Pass <paramref name="events"/> to receive video; without it the session can only ping.
     /// </summary>
     /// <remarks>
@@ -149,7 +73,6 @@ public static class ViewerClient
         var claim = events is null ? ScreenClaim.None : takeOver ? ScreenClaim.TakeOver : ScreenClaim.Ask;
         var address = host.Address ?? throw new ArgumentException("The host record has no address.", nameof(host));
         var port = host.Port ?? Protocol.DefaultPort;
-        var pinned = Convert.FromHexString(host.KeyHash);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Protocol.HandshakeTimeout);
@@ -161,9 +84,8 @@ public static class ViewerClient
                 identity,
                 address,
                 port,
-                key => CryptographicOperations.FixedTimeEquals(key, pinned),
-                $"The PC at {address}:{port} did not prove it is \"{host.Name}\". Nothing was sent to it. " +
-                "If the host was reinstalled, pair with it again.",
+                ExpectedKey(host),
+                $"The PC at {address}:{port} did not prove it is \"{host.Name}\". Nothing was sent to it.",
                 ct).ConfigureAwait(false);
 
             try
@@ -186,7 +108,7 @@ public static class ViewerClient
     }
 
     /// <summary>
-    /// Asks a paired host to update Floo to the newest release. The host looks the release up
+    /// Asks another PC's host to update Floo to the newest release. The host looks the release up
     /// itself and answers straight away; the update then takes a minute or so, during which
     /// the host is unreachable. Works whatever Floo version the host runs, from 0.5 on.
     /// </summary>
@@ -209,7 +131,6 @@ public static class ViewerClient
     {
         var address = host.Address ?? throw new ArgumentException("The host record has no address.", nameof(host));
         var port = host.Port ?? Protocol.DefaultPort;
-        var pinned = Convert.FromHexString(host.KeyHash);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Protocol.HandshakeTimeout + TimeSpan.FromSeconds(35));
@@ -221,7 +142,7 @@ public static class ViewerClient
                 identity,
                 address,
                 port,
-                key => CryptographicOperations.FixedTimeEquals(key, pinned),
+                ExpectedKey(host),
                 $"The PC at {address}:{port} did not prove it is \"{host.Name}\". Nothing was sent to it.",
                 ct).ConfigureAwait(false);
 
@@ -266,8 +187,17 @@ public static class ViewerClient
         $"{name} runs a Floo older than 0.5, which cannot be updated from another PC. " +
         "Run the newest FlooInstall.exe on it once; after that it can be updated from here.";
 
-    private const string PairingClosedMessage =
-        "The host is not accepting new devices right now. Open pairing on the host and use the fresh code.";
+    /// <summary>The check on the host's key: the pinned one if the record has one, otherwise any.</summary>
+    private static Func<byte[], bool> ExpectedKey(PeerRecord host)
+    {
+        if (string.IsNullOrEmpty(host.KeyHash))
+        {
+            return _ => true;
+        }
+
+        var pinned = Convert.FromHexString(host.KeyHash);
+        return key => CryptographicOperations.FixedTimeEquals(key, pinned);
+    }
 
     private static async Task<(TcpClient Tcp, SecureLink Link)> OpenAsync(
         DeviceIdentity identity,
@@ -358,15 +288,17 @@ public static class ViewerClient
             {
                 HostProtocol = ack.ProtocolVersion,
             },
-            HelloStatus.NotPaired => throw new ConnectException(
-                ConnectFailure.NotPaired, "The host no longer recognises this PC. Pair with it again."),
+            HelloStatus.NotAllowed => throw new ConnectException(
+                ConnectFailure.NotAllowed,
+                $"{ack.DeviceName} does not let this PC connect. That is set in Floo's admin panel on {ack.DeviceName}. " +
+                "If it runs an older Floo, which still uses pairing codes, update Floo on it."),
             HelloStatus.Busy => throw new ConnectException(
                 ConnectFailure.Busy,
                 $"\"{ack.DeviceName}\" is being used from \"{ack.Detail}\" right now. Floo lets one PC at a time use it.")
             {
                 InUseBy = ack.Detail,
             },
-            _ => throw new ConnectException(ConnectFailure.PairingClosed, PairingClosedMessage),
+            _ => throw new ProtocolException($"The host gave an answer this version does not understand ({ack.Status})."),
         };
     }
 }

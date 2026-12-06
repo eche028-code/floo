@@ -10,9 +10,8 @@ namespace Floo.Core.Net;
 /// which never leave the machine.
 ///
 /// - The control pipe is served by whichever process is listening for viewers. Commands such
-///   as "pair" and "revoke" reach a running host through it. When the host runs as the
-///   installed service, only administrators can open it: adding a device that can control
-///   this PC is an administrator's decision.
+///   as "status" and "logs" reach a running host through it. When the host runs as the
+///   installed service, only administrators can open it.
 /// - The service pipe is served by the service itself and accepts only SYSTEM. The agent uses
 ///   it for the one thing only the service is allowed to do: press Ctrl+Alt+Del.
 ///

@@ -14,8 +14,8 @@ namespace Floo.App;
 /// Keeping Floo up to date, on this PC and on the others.
 ///
 /// The window checks GitHub for a newer release when it opens and every few hours. When there
-/// is one, a strip under the header offers it with an Update button. Updating asks the other
-/// paired PCs that are online to update too (each fetches the release itself), then has this
+/// is one, a strip under the header offers it with an Update button. Updating asks your other
+/// PCs where Floo answers to update too (each fetches the release itself), then has this
 /// PC's service install it; the window closes and the new version opens in its place.
 /// </summary>
 internal sealed partial class AddressBookForm
@@ -180,7 +180,8 @@ internal sealed partial class AddressBookForm
             return;
         }
 
-        var others = (_view?.Paired ?? []).Where(e => !e.IsThisPc && e.Host is not null).ToList();
+        // The PCs where Floo answered when last checked. Of those, the ones offline now are named so they can be updated later.
+        var others = (_view?.Pcs ?? []).Where(e => e.HasFloo == true).ToList();
         var reachable = others.Where(e => e.Presence != Presence.Offline).ToList();
         var offline = others.Where(e => e.Presence == Presence.Offline).ToList();
 
@@ -275,13 +276,10 @@ internal sealed partial class AddressBookForm
 
     private readonly record struct RemoteResult(bool Ok, string Text);
 
-    /// <summary>Asks one paired PC to update itself. It looks up and checks the release on its own.</summary>
+    /// <summary>Asks one PC to update itself. It looks up and checks the release on its own.</summary>
     private async Task<RemoteResult> AskToUpdateAsync(DeviceIdentity identity, AddressBookEntry entry, bool askToTakeOver)
     {
-        if (entry.Host is not { } host)
-        {
-            return new RemoteResult(false, $"{entry.Name} is not paired with this PC.");
-        }
+        var host = entry.Host;
 
         var takeOver = false;
         while (true)
@@ -300,8 +298,8 @@ internal sealed partial class AddressBookForm
                         continue;
                     case UpdateReplyStatus.Busy:
                         return new RemoteResult(false, $"{entry.Name} is being used from {reply.Detail}, so it was not updated.");
-                    case UpdateReplyStatus.NotPaired:
-                        return new RemoteResult(false, $"{entry.Name} no longer recognises this PC. Pair with it again.");
+                    case UpdateReplyStatus.NotAllowed:
+                        return new RemoteResult(false, $"{entry.Name} does not let this PC connect, so it was not asked to update. That is set in Floo's admin panel on {entry.Name}.");
                     default:
                         return new RemoteResult(false, $"{entry.Name} could not update: {reply.Detail}");
                 }

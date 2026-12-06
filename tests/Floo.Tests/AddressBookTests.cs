@@ -8,26 +8,33 @@ namespace Floo.Tests;
 /// <summary>Reading Tailscale's device list and building the address book from it. All devices here are made up.</summary>
 public class AddressBookTests
 {
-    private const string Status = """
+    internal const string Status = """
         {
           "Version": "1.80.0",
           "BackendState": "Running",
-          "Self": { "HostName": "DESK-1", "DNSName": "desk-1.example.ts.net.", "OS": "windows",
+          "Self": { "ID": "nSELF", "HostName": "DESK-1", "DNSName": "desk-1.example.ts.net.", "OS": "windows",
                     "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"], "Online": true },
           "Peer": {
-            "nodekey:a": { "HostName": "LAPTOP-2", "DNSName": "laptop-2.example.ts.net.", "OS": "windows",
-                           "TailscaleIPs": ["100.64.0.2"], "Online": true },
-            "nodekey:b": { "HostName": "Front-Desk", "DNSName": "front-desk.example.ts.net.", "OS": "windows",
+            "nodekey:a": { "ID": "nLAPTOP", "HostName": "LAPTOP-2", "DNSName": "laptop-2.example.ts.net.", "OS": "windows",
+                           "TailscaleIPs": ["100.64.0.2"], "AllowedIPs": ["100.64.0.2/32"], "Online": true },
+            "nodekey:b": { "ID": "nFRONT", "HostName": "Front-Desk", "DNSName": "front-desk.example.ts.net.", "OS": "windows",
                            "TailscaleIPs": ["100.64.0.3"], "Online": false },
-            "nodekey:c": { "HostName": "phone", "DNSName": "phone.example.ts.net.", "OS": "iOS",
+            "nodekey:c": { "ID": "nPHONE", "HostName": "phone", "DNSName": "phone.example.ts.net.", "OS": "iOS",
                            "TailscaleIPs": ["100.64.0.4"], "Online": true },
-            "nodekey:d": { "HostName": "localhost", "DNSName": "nas.example.ts.net.", "OS": "linux",
+            "nodekey:d": { "ID": "nNAS", "HostName": "localhost", "DNSName": "nas.example.ts.net.", "OS": "linux",
                            "TailscaleIPs": ["fd7a:115c:a1e0::5", "100.64.0.5"], "Online": true },
-            "nodekey:e": { "HostName": "SPARE", "DNSName": "spare.example.ts.net.", "OS": "windows",
+            "nodekey:e": { "ID": "nSPARE", "HostName": "SPARE", "DNSName": "spare.example.ts.net.", "OS": "windows",
                            "TailscaleIPs": ["100.64.0.6"], "Online": false },
-            "nodekey:f": { "HostName": "RECEPTION", "DNSName": "reception.example.ts.net.", "OS": "windows",
-                           "TailscaleIPs": ["100.64.0.7"], "Online": true },
-            "nodekey:g": { "HostName": "no-ipv4", "OS": "windows", "TailscaleIPs": ["fd7a:115c:a1e0::8"], "Online": true }
+            "nodekey:f": { "ID": "nRECEPTION", "HostName": "RECEPTION", "DNSName": "reception.example.ts.net.", "OS": "windows",
+                           "TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+                           "AllowedIPs": ["100.64.0.7/32", "fd7a:115c:a1e0::7/128"], "Online": true },
+            "nodekey:g": { "ID": "nNOV4", "HostName": "no-ipv4", "OS": "windows", "TailscaleIPs": ["fd7a:115c:a1e0::8"], "Online": true },
+            "nodekey:h": { "ID": "nFRIEND", "HostName": "FRIENDS-PC", "OS": "windows", "TailscaleIPs": ["100.64.0.9"],
+                           "ShareeNode": true, "Online": true },
+            "nodekey:i": { "ID": "nROUTER", "HostName": "SHOP-ROUTER", "OS": "windows", "TailscaleIPs": ["100.64.0.10"],
+                           "AllowedIPs": ["100.64.0.10/32", "192.168.1.0/24"], "PrimaryRoutes": ["192.168.1.0/24"], "Online": true },
+            "nodekey:j": { "ID": "nROUTER2", "HostName": "BACK-ROOM", "OS": "windows", "TailscaleIPs": ["100.64.0.11"],
+                           "AllowedIPs": ["100.64.0.11/32", "10.0.0.0/8"], "Online": true }
           }
         }
         """;
@@ -39,11 +46,12 @@ public class AddressBookTests
 
         Assert.True(snapshot.Running);
         Assert.Equal("DESK-1", snapshot.Self?.Name);
+        Assert.Equal("nSELF", snapshot.Self?.Id);
         Assert.Equal(IPAddress.Parse("100.64.0.1"), snapshot.Self?.Address);
         Assert.True(snapshot.Self?.IsSelf);
 
         // A device without a Tailscale IPv4 address cannot be reached by Floo and is left out.
-        Assert.Equal(6, snapshot.Peers.Count);
+        Assert.Equal(9, snapshot.Peers.Count);
         Assert.DoesNotContain(snapshot.Peers, d => d.Name == "no-ipv4");
 
         var nas = Assert.Single(snapshot.Peers, d => d.Address.Equals(IPAddress.Parse("100.64.0.5")));
@@ -53,6 +61,39 @@ public class AddressBookTests
         var frontDesk = Assert.Single(snapshot.Peers, d => d.Name == "Front-Desk");
         Assert.False(frontDesk.Online);
         Assert.Equal("front-desk.example.ts.net", frontDesk.DnsName);
+        Assert.Equal("nFRONT", frontDesk.Id);
+    }
+
+    [Fact]
+    public void Tailnet_TellsOwnWindowsPcsFromEverythingElse()
+    {
+        var snapshot = Tailnet.Parse(Status);
+        TailnetDevice Named(string name) => Assert.Single(snapshot.Peers, d => d.Name == name);
+
+        Assert.True(Named("LAPTOP-2").IsNetworkPc);
+        Assert.True(Named("RECEPTION").IsNetworkPc); // its own addresses, IPv6 included, are not routes
+        Assert.False(Named("phone").IsNetworkPc);
+        Assert.False(Named("nas").IsNetworkPc);
+
+        Assert.True(Named("FRIENDS-PC").IsShared);
+        Assert.False(Named("FRIENDS-PC").IsNetworkPc);
+
+        // Subnet routers: told by their primary routes, or by allowed addresses wider than their own.
+        Assert.True(Named("SHOP-ROUTER").RoutesOthers);
+        Assert.True(Named("BACK-ROOM").RoutesOthers);
+        Assert.False(Named("BACK-ROOM").IsNetworkPc);
+        Assert.False(Named("LAPTOP-2").RoutesOthers);
+    }
+
+    [Fact]
+    public void Tailnet_FindsADeviceByAddress_ThisPcIncluded()
+    {
+        var snapshot = Tailnet.Parse(Status);
+
+        Assert.True(snapshot.Find(IPAddress.Parse("100.64.0.1"))?.IsSelf);
+        Assert.Equal("LAPTOP-2", snapshot.Find(IPAddress.Parse("100.64.0.2"))?.Name);
+        Assert.Equal("LAPTOP-2", snapshot.Find(IPAddress.Parse("::ffff:100.64.0.2"))?.Name);
+        Assert.Null(snapshot.Find(IPAddress.Parse("100.64.9.9")));
     }
 
     [Fact]
@@ -66,68 +107,84 @@ public class AddressBookTests
     }
 
     [Fact]
-    public void AddressBook_MatchesPairedPcs_AndListsTheOthers()
+    public void AddressBook_ListsEveryOwnWindowsPc_OnlineOnesFirst()
     {
-        var hosts = new[]
-        {
-            Host("LAPTOP-2", "100.64.0.2"),
-            Host("front-desk", "100.99.0.99"), // its address changed; found by name instead
-            Host("Office", "192.168.1.20"),   // not a Tailscale address at all
-        };
-
-        var view = AddressBook.Build(hosts, Tailnet.Parse(Status), "DESK-1");
+        var view = AddressBook.Build(Tailnet.Parse(Status), new AccessSettings());
 
         Assert.True(view.TailnetKnown);
         Assert.Equal("DESK-1", view.Self?.Name);
-        Assert.Equal(["front-desk", "LAPTOP-2", "Office"], view.Paired.Select(e => e.Name));
-        Assert.Equal(Presence.Offline, view.Paired[0].Presence);
-        Assert.Equal(Presence.Online, view.Paired[1].Presence);
-        Assert.Equal(Presence.Unknown, view.Paired[2].Presence);
-        Assert.All(view.Paired, e => Assert.True(e.IsPaired));
-
-        // Unpaired Windows PCs only, online ones first; phones, servers and this PC are left out.
-        Assert.Equal(["RECEPTION", "SPARE"], view.Others.Select(e => e.Name));
-        Assert.Equal("100.64.0.7", view.Others[0].Address);
-        Assert.All(view.Others, e => Assert.False(e.IsPaired));
+        Assert.Equal(["LAPTOP-2", "RECEPTION", "Front-Desk", "SPARE"], view.Pcs.Select(e => e.Name));
+        Assert.Equal(0, view.Hidden);
+        Assert.Equal(Presence.Online, view.Pcs[0].Presence);
+        Assert.Equal(Presence.Offline, view.Pcs[2].Presence);
+        Assert.Equal("100.64.0.7", view.Pcs[1].Address);
+        Assert.Equal("nLAPTOP", view.Pcs[0].Key);
+        Assert.All(view.Pcs, e => Assert.Null(e.HasFloo));
     }
 
     [Fact]
-    public void AddressBook_RecognisesThisPc()
+    public void AddressBook_ConnectsWithoutAPinnedKey()
     {
-        var view = AddressBook.Build([Host("DESK-1", "100.64.0.1")], Tailnet.Parse(Status), "DESK-1");
+        var host = AddressBook.Build(Tailnet.Parse(Status), new AccessSettings()).Pcs[0].Host;
 
-        var self = Assert.Single(view.Paired);
-        Assert.True(self.IsThisPc);
-        Assert.Equal(Presence.Online, self.Presence);
+        Assert.Equal("LAPTOP-2", host.Name);
+        Assert.Equal("100.64.0.2", host.Address);
+        Assert.Equal(string.Empty, host.KeyHash);
     }
 
     [Fact]
-    public void AddressBook_WithoutTailscale_StillListsPairedPcs()
+    public void AddressBook_ShowsOnlyTheTickedPcs_WhenOutgoingIsLimited()
     {
-        var view = AddressBook.Build([Host("LAPTOP-2", "100.64.0.2")], tailnet: null, "DESK-1");
+        var settings = new AccessSettings
+        {
+            OutgoingToAll = false,
+            OutgoingAllowed = [new AllowedPc("nSPARE", "SPARE"), new AllowedPc("nFRIEND", "FRIENDS-PC")],
+        };
+
+        var view = AddressBook.Build(Tailnet.Parse(Status), settings);
+
+        // A shared-in device stays out even when ticked: it is not one of this person's PCs.
+        Assert.Equal(["SPARE"], view.Pcs.Select(e => e.Name));
+        Assert.Equal(3, view.Hidden);
+    }
+
+    [Fact]
+    public void AddressBook_CarriesWhatTheFlooCheckFound()
+    {
+        var found = new Dictionary<string, bool> { ["nLAPTOP"] = true, ["nRECEPTION"] = false };
+
+        var view = AddressBook.Build(Tailnet.Parse(Status), new AccessSettings(), found);
+
+        Assert.True(view.Pcs.Single(e => e.Name == "LAPTOP-2").HasFloo);
+        Assert.False(view.Pcs.Single(e => e.Name == "RECEPTION").HasFloo);
+        Assert.Null(view.Pcs.Single(e => e.Name == "SPARE").HasFloo);
+    }
+
+    [Fact]
+    public void AddressBook_WithoutTailscale_IsEmpty()
+    {
+        var view = AddressBook.Build(tailnet: null, new AccessSettings());
 
         Assert.False(view.TailnetKnown);
-        Assert.Equal(Presence.Unknown, Assert.Single(view.Paired).Presence);
-        Assert.Empty(view.Others);
+        Assert.Empty(view.Pcs);
     }
 
     [Fact]
-    public void AddressBook_DoesNotGuess_WhenTwoDevicesShareAName()
+    public async Task FlooProbe_TellsAnOpenPortFromAClosedOne()
     {
-        const string twins = """
-            {
-              "BackendState": "Running",
-              "Peer": {
-                "a": { "HostName": "PC", "OS": "windows", "TailscaleIPs": ["100.64.1.1"], "Online": true },
-                "b": { "HostName": "PC", "OS": "windows", "TailscaleIPs": ["100.64.1.2"], "Online": false }
-              }
-            }
-            """;
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var open = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            Assert.True(await FlooProbe.AnswersAsync(IPAddress.Loopback, open, TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            listener.Stop();
+        }
 
-        var view = AddressBook.Build([Host("PC", "100.64.9.9")], Tailnet.Parse(twins), "DESK-1");
-
-        Assert.Equal(Presence.Unknown, Assert.Single(view.Paired).Presence);
-        Assert.Equal(2, view.Others.Count);
+        Assert.False(await FlooProbe.AnswersAsync(IPAddress.Loopback, open, TimeSpan.FromSeconds(3)));
     }
 
     [Fact]
@@ -153,12 +210,4 @@ public class AddressBookTests
 
         Assert.Equal(ack, HelloAck.Decode(ack.Encode()));
     }
-
-    private static PeerRecord Host(string name, string address) => new()
-    {
-        Name = name,
-        KeyHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name))),
-        Address = address,
-        Port = Protocol.DefaultPort,
-    };
 }

@@ -4,18 +4,22 @@ A self-hosted remote desktop tool for one person's own Windows PCs. The same ins
 on every PC: the **host** half lets that PC be controlled, the **viewer** half controls
 another one. The PCs talk directly to each other over Tailscale.
 
-Opening Floo shows an address book of your PCs: which are online, a Connect button for each,
-and the way to pair with more. Any of your PCs can connect to any other, one at a time.
+Opening Floo shows an address book of your Windows PCs on Tailscale: which are online, which
+run Floo, and a Connect button for each. There is no pairing: Tailscale already knows which
+devices are yours. Each PC's password-protected admin panel decides which of your PCs may
+connect to it and which it may connect to; out of the box, all of them. Any of your PCs can
+connect to any other, one at a time.
 
 ## Status
 
 | Phase | What it delivers | State |
 |---|---|---|
-| 0 Groundwork | Pairing, encrypted connection, ping | Built; two-PC test pending |
+| 0 Groundwork | Encrypted connection, ping | Built; two-PC test pending |
 | 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
 | 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
-| Address book | Floo's window: your PCs, online or not, connect, pair; one connection at a time | Built; windows checked as drawings with made-up PCs; never connected from the window yet |
+| Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Built; never connected from the window to another PC yet |
+| Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Built and covered by tests over loopback; not yet tried between two PCs, not released |
 | Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.5.0 released and installed on one PC, whose service fetches and checks releases; no PC has updated with the button yet (that needs a 0.5.1) |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
@@ -28,7 +32,7 @@ Still open:
   started the agent in the signed-in session, and the agent listens on the Tailscale address;
   Floo is listed under Installed apps with an Uninstall button; the three Start Menu entries,
   the firewall rule and the Ctrl+Alt+Del policy are in place. Still unproven: a viewer
-  connecting to the service (none has been paired with it), capture of the login screen,
+  connecting to the service from another PC, capture of the login screen,
   lock screen and UAC prompts, Ctrl+Alt+Del, coming back after a restart (that PC has not
   restarted since), upgrading in place, and uninstalling.
 - **The address book has not yet connected to a real PC.** Its windows have been drawn and
@@ -46,9 +50,18 @@ Still open:
   accepts TLS 1.2, and all its tests pass on a Windows 10 PC; it is not released yet. Until a
   PC on 0.5.0 is updated, a Windows 10 PC cannot connect to it or ask it to update, so update
   that PC from its own Floo window.
-- **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs 0.5's
-  `FlooInstall.exe` run on it once by hand (it upgrades in place, keeping its key and paired
-  devices). From then on the Update button does it.
+- **Pairing is gone, and Floo 0.5.0 and older still need it.** A PC with the new Floo admits
+  your Windows PCs on Tailscale as its admin panel allows; an older Floo still admits only
+  PCs paired with it. So a PC with the new Floo cannot connect to one still on 0.5.0 or older,
+  nor ask it to update: update that PC from its own Floo window, or run the new
+  `FlooInstall.exe` on it. The other way round works: an older Floo that was paired with a
+  PC can still connect to it once that PC has the new Floo, if its admin panel allows.
+- **The Tailscale check runs as SYSTEM, and has not yet admitted a real second PC.** The
+  host asks this PC's Tailscale program who is at a connection's address. Its log says at
+  start whether that works (`floo-host logs`); a connection from another PC is untried.
+- **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs the newest
+  `FlooInstall.exe` run on it once by hand (it upgrades in place, keeping its key). From
+  then on the Update button does it.
 - The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
@@ -84,14 +97,13 @@ From the Start Menu:
 
 | Entry | What it does |
 |---|---|
-| **Floo** | The address book: your PCs, connect to one, or let another PC connect to this one |
+| **Floo** | The address book: your PCs, connect to one, and the admin panel |
 | **Floo - check this PC** | Checks the settings a restart depends on; changes nothing |
 
-Pairing is one-directional. To control PC B from PC A: on B, open Floo and choose **Let
-another PC connect to this one** (Windows asks for administrator rights; the code shows in
-its own window). On A, open Floo, choose **Add a PC**, pick B from the list and type the code.
-To control A from B as well, do the same the other way round. With three PCs that all reach
-each other, that is six pairings, each done once.
+Nothing more is needed to connect: once Floo is installed on two of your PCs, each lists the
+other and can connect to it. Open Floo and choose **Admin panel...** once to set its
+password; then, if you want, limit which PCs may connect to this one, or which this one may
+connect to. See "The admin panel" below.
 
 "Floo - check this PC" matters before you rely on a restart. It checks that Tailscale is set
 to "Run unattended", that this PC's Tailscale key will not expire, and that the PC never
@@ -115,25 +127,52 @@ sleeps on mains power. Without the first there is no route to the PC until someo
 
 Settings > Apps > Installed apps > Floo > Uninstall. It removes the service, the firewall
 rule, the policy change, the Start Menu entries and the program files. The PC's key and its
-list of paired devices are kept, so reinstalling needs no new pairing; the uninstaller says
-where they are if you want them gone too.
+admin panel settings and password are kept, so reinstalling brings them back; the
+uninstaller says where they are if you want them gone too.
 
 ## The address book
 
 Floo.exe opens one window per signed-in user; opening Floo again brings it to the front.
 
-- **PCs you can connect to** are the PCs this one has paired with, in name order. A green dot
-  means Tailscale sees the PC online, grey offline, a hollow circle that Floo cannot tell
-  (the PC is not on Tailscale, or Tailscale is not running here). Online status comes from
-  this PC's own Tailscale program; no other PC is contacted until you connect.
+- **Your PCs on Tailscale** are your other Windows PCs that this PC's admin panel lets it
+  connect to, online ones first. Online status comes from this PC's own Tailscale program.
+  A solid green dot means online with Floo answering, a hollow one online but Floo not (yet)
+  seen there, grey offline. To tell, Floo opens each online PC's Floo port once a minute and
+  closes it again at once; nothing is sent, and Floo's host does not log it.
 - **Connect** opens the PC's screen in its own window. The row and the strip at the top say
   you are connected; **Disconnect** or closing that window ends it. **...** has "Watch only"
-  and "Remove from this list". This PC itself, if paired with itself, opens watch-only.
-- **Other Windows PCs on your Tailscale network** lists the ones not paired yet, with a
-  **Pair...** button that opens "Add a PC" with that PC picked. Being listed lets no one in:
-  pairing always needs the one-time code from the PC itself.
-- **Add a PC** pairs so that this PC can connect to another. **Let another PC connect to this
-  one** shows this PC's code, so that another PC can connect to this one.
+  and "Update Floo on ...".
+- PCs the admin panel keeps this PC from connecting to are left out, with a line saying how
+  many.
+- **Admin panel...** opens this PC's admin panel.
+
+## The admin panel
+
+Each PC has its own. **Admin panel...** asks for its password; the first time, it asks you to
+choose one (at least 6 characters). It has four parts:
+
+1. **Other PCs connecting to this one.** Yes: every one of your PCs on Tailscale may connect.
+   No: only the PCs ticked in the list.
+2. **This PC connecting to others.** Yes: it may connect to every one of your PCs. No: only to
+   the PCs ticked.
+3. **Updates.** Checks GitHub for a newer Floo, and offers to update (the same as the strip in
+   the main window).
+4. **Password.** Changes it.
+
+Nothing changes until **Save**. Changes apply to new connections; a session already open
+carries on. For two PCs to connect, both sides must agree: the one connecting must be allowed
+to connect out, and the other must let it in.
+
+"Your PCs on Tailscale" means the Windows devices on your Tailscale network. Never included:
+phones and other non-Windows devices, devices shared with you from someone else's Tailscale
+network, and subnet routers (Tailscale devices that forward traffic for other machines, such
+as a gateway for a shop's network), because a connection through one could come from any
+machine behind it. The ticked lists keep each PC by Tailscale's own ID for it, so renaming a PC
+keeps its tick, and a different device taking its name does not get one.
+
+Forgot the password? **Forgot it?** in the password window removes it, after Windows asks for
+administrator rights; the next person to open the panel chooses a new one, and the settings
+stay as they were. `floo-host reset-password` does the same from a command window.
 
 ## Updates
 
@@ -149,14 +188,14 @@ It installs one only when someone presses Update.
   prompt, because the service already runs as SYSTEM. Floo's window closes, opens again in
   the new version, and says which version it came from.
 - **Keeping your PCs in step.** The confirmation has **Also update my other PCs**, ticked, with
-  the paired PCs that are online. Each is asked over its Floo connection to update itself the
+  your PCs where Floo answered that are online. Each is asked over its Floo connection to update itself the
   same way, and the PC you are at goes last. A PC that is offline, or in use from another PC,
   is left alone and named, so you can update it later with **Update Floo on ...** in its
   **...** menu. That asks before updating a PC in use, because it ends the session there.
 - **When versions differ.** Connecting to a PC with an older Floo offers **Update** for that
   PC; connecting to one with a newer Floo offers to update this PC.
-- **Who can start one.** On a PC, anyone signed in to it. From another PC, only a paired PC.
-  Either way it can only install the newest signed release.
+- **Who can start one.** On a PC, anyone signed in to it. From another PC, only one its admin
+  panel lets in. Either way it can only install the newest signed release.
 - **What is installed.** Only a release signed with Floo's release key. The key's public half
   is built into every copy of Floo (`src/Floo.Core/Update/ReleaseKeys.cs`); its private half
   stays on the PC that makes releases. The signature covers the installer's size and SHA-256,
@@ -165,8 +204,8 @@ It installs one only when someone presses Update.
 - **What it changes.** The installer unpacks the new version beside the old one, stops the
   service, moves the old files aside and the new ones in, and starts the service. If any step
   fails, it puts the old files back and starts the old version again, so a failed update does
-  not leave the PC unreachable. Paired devices, the firewall rule, the service's settings and
-  the Ctrl+Alt+Del policy are left as they were. Files that an open Floo window still uses go
+  not leave the PC unreachable. The admin panel's settings and password, the firewall rule,
+  the service's settings and the Ctrl+Alt+Del policy are left as they were. Files that an open Floo window still uses go
   at the next restart.
 - **The log.** Each update is logged to
   `C:\Windows\System32\config\systemprofile\AppData\Local\Floo\host\updates\install.log`. If
@@ -180,26 +219,26 @@ Commands that talk to the service need administrator rights and ask for them the
 
 | Command | What it does |
 |---|---|
-| `floo-host pair` | Print a one-time code for a new viewer |
 | `floo-host status` / `logs` | What the running host reports; its recent log lines |
 | `floo-host doctor` | Check the settings a restart depends on |
-| `floo-host list` / `revoke <name>` | Show or remove paired viewers |
+| `floo-host reset-password` | Remove a forgotten admin panel password |
 | `floo-host check` | Test capture, compression, input and the clipboard on this PC |
 | `floo-host uninstall` | Remove Floo from this PC |
-| `floo-host run --pair` | Share this PC without the service, while the window stays open |
+| `floo-host run` | Share this PC without the service, while the window stays open |
 | `Floo` | The address book window |
 | `floo-viewer` | The same list as a text menu |
-| `floo-viewer connect <host>` | Open a paired PC's screen directly |
-| `floo-viewer connect <host> --view-only` | Watch without sending input |
-| `floo-viewer connect <host> --no-clipboard` | Keep clipboards separate |
-| `floo-viewer connect <host> --take-over` | Connect even if another PC is using it; that PC is disconnected |
-| `floo-viewer ping <host>` | Measure the round trip |
-| `floo-viewer watch <host>` | Receive the screen without showing it, and print speeds |
-| `floo-viewer list` / `forget <host>` | Show or remove paired hosts |
+| `floo-viewer connect <pc>` | Open a PC's screen directly, by name or Tailscale address |
+| `floo-viewer connect <pc> --view-only` | Watch without sending input |
+| `floo-viewer connect <pc> --no-clipboard` | Keep clipboards separate |
+| `floo-viewer connect <pc> --take-over` | Connect even if another PC is using it; that PC is disconnected |
+| `floo-viewer ping <pc>` | Measure the round trip |
+| `floo-viewer watch <pc>` | Receive the screen without showing it, and print speeds |
+| `floo-viewer list` | Show the PCs this one may connect to |
 
 `floo-host run` needs no install and no administrator rights, but you add the firewall rule
 yourself, and it cannot show the login screen, the lock screen, UAC prompts or administrator
-windows. Only the service can.
+windows. Only the service can. Without the service there is no admin panel, so every one of
+your PCs on Tailscale may connect.
 
 ## Build
 
@@ -281,11 +320,14 @@ release signed with the old key, then sign with the new one.
   screen. Only a SYSTEM process is allowed onto the protected one.
 - **Ctrl+Alt+Del.** Windows accepts a software Ctrl+Alt+Del only from a service, and only when
   a policy allows it. The agent asks the service over a pipe that accepts SYSTEM alone.
-- **Local commands** (`pair`, `list`, `revoke`, `status`, `logs`) reach the agent over a pipe
-  that accepts only administrators and SYSTEM.
-- **Where things are kept.** The service's key, its list of paired viewers and its logs are
-  under `C:\Windows\System32\config\systemprofile\AppData\Local\Floo`, which ordinary users
-  cannot read or write. Logs hold device names, addresses and times; never screen content,
+- **Local commands** (`status`, `logs`) reach the agent over a pipe that accepts only
+  administrators and SYSTEM.
+- **The admin panel** talks to the service over its own pipe, which anyone signed in may use:
+  reading the settings needs nothing, changing them needs the password, which the service
+  checks. The agent reads the settings from the service's folder for each connection.
+- **Where things are kept.** The service's key, the admin panel's settings (`access.json`) and
+  its logs are under `C:\Windows\System32\config\systemprofile\AppData\Local\Floo`, which
+  ordinary users cannot read or write. Logs hold device names, addresses and times; never screen content,
   typed keys or clipboard content.
 
 ## How trust works
@@ -293,20 +335,30 @@ release signed with the old key, then sign with the new one.
 - Each PC makes its own key pair the first time it runs. The private key is stored encrypted
   with Windows DPAPI: under `%LOCALAPPDATA%\Floo` for the viewer and for a host run as an
   app, and under the SYSTEM profile for the service.
-- A pairing code carries part of the host's key hash and a one-time secret. The viewer checks
-  the host's key against the code before sending the secret, so a machine in between cannot
-  pose as the host. The code works once, expires after 5 minutes, and closes after 5 wrong guesses.
-- After pairing, every connection is TLS with a certificate on both sides: TLS 1.3 when both
-  PCs have it, TLS 1.2 when one runs Windows 10, which has no TLS 1.3. Over TLS 1.2 Floo
-  accepts only ECDHE key exchange with AES-GCM, so every connection has forward secrecy and
-  authenticated encryption; one that falls short is closed. Each side accepts only the exact
-  key it pinned at pairing.
+- **Who is connecting is told by Tailscale.** Tailscale guarantees that a packet from one of
+  its addresses came from the device that address belongs to. When a connection arrives, the
+  host asks this PC's Tailscale program which device has the address it came from, and lets
+  it in only if that device is one of your Windows PCs (not a phone, not shared in from
+  someone else's network, not a subnet router) and the admin panel allows it. This PC itself
+  is always allowed.
+- What that trusts: Tailscale and your Tailscale account. Anyone who can add a Windows device
+  to your Tailscale network, or who controls one of your PCs, can connect to every PC that
+  lets all your PCs in. Limit it in the admin panel where that matters.
+- **The admin panel's password** is kept only as a salted PBKDF2-SHA256 hash (600,000
+  rounds) in the service's own folder. Only the service checks it. Each wrong password costs
+  a second, and five in a row lock the panel for a minute. Only an administrator with full
+  rights can remove a forgotten one.
+- Every connection is TLS with a certificate on both sides: TLS 1.3 when both PCs have it,
+  TLS 1.2 when one runs Windows 10, which has no TLS 1.3. Over TLS 1.2 Floo accepts only
+  ECDHE key exchange with AES-GCM, so every connection has forward secrecy and authenticated
+  encryption; one that falls short is closed. Keys are not pinned: Tailscale already vouches
+  for which device has an address.
 - Under TLS 1.2 the two certificates, which carry the PCs' names, are sent before encryption
   starts. They still travel inside Tailscale's own encryption.
 - The host listens on its Tailscale address only. If Tailscale restarts or the address
   changes, the host starts listening again on the new one.
 - Nothing a stranger can send reaches screen capture or input. Those start only after the
-  viewer's key has matched a paired one.
+  connecting device has been let in.
 
 ## How the picture gets across
 
@@ -338,22 +390,24 @@ release signed with the old key, then sign with the new one.
 
 ## Layout
 
-- `src/Floo.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection and
-  session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
-  The frame format is documented in `Wire/Protocol.cs`. `Net/` also holds what the address
-  book is built from: the Tailscale device list, the one-session lock, and the local control
-  pipe to the host on the same PC. `Update/` checks and downloads signed releases, and asks the
+- `src/Floo.Core` wire protocol (`Wire/`), identity, the admin panel's settings, password and
+  service desk (`Security/`), connection and session logic for both sides (`Net/`), and
+  clipboard sharing rules (`Clipboard/`). The frame format is documented in
+  `Wire/Protocol.cs`. `Net/` also holds the access rules (`ViewerAccess.cs`), what the address
+  book is built from (the Tailscale device list, the Floo check, the one-session lock), and the
+  local pipes to the host and the service on the same PC. `Update/` checks and downloads signed releases, and asks the
   service on the same PC to install one.
 - `src/Floo.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`), pixel
   conversion, and the video self-check (`Diagnostics/`).
 - `src/Floo.Desktop` the Windows clipboard, and its self-check.
 - `src/Floo.Host` the host program: the service and agent (`ServiceMode.cs`), the running
   host (`HostRuntime.cs`), screen sharing (`DesktopSession.cs`), input, registering with
-  Windows (`Installer.cs`), installing updates (`UpdateServer.cs`) and the doctor.
+  Windows (`Installer.cs`), installing updates (`UpdateServer.cs`), the admin panel's pipe
+  (`AccessServer.cs`) and the doctor.
 - `src/Floo.Remote` the window that shows another PC's screen, its decoding, keyboard and mouse
   capture, and `RemoteConnection`, which opens a session. Shared by both programs below.
-- `src/Floo.App` `Floo.exe`, the address book: its window, "Add a PC" and the pairing code.
-- `src/Floo.Viewer` the `floo-viewer` command: text menu, pairing, connect, ping and watch.
+- `src/Floo.App` `Floo.exe`: the address book, the admin panel and its password window.
+- `src/Floo.Viewer` the `floo-viewer` command: text menu, list, connect, ping and watch.
 - `src/Floo.Setup` `FlooInstall.exe`: carries the other programs, unpacks them, and swaps
   them in place of an older version (`FileSwap.cs`).
 - `tools/Floo.Release` the release key and signing; `tools/release.ps1` publishes a release.

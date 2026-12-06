@@ -137,7 +137,7 @@ internal static class Installer
                 Sc(exists ? "config" : "create", HostService.ServiceId, "binPath=", command, "start=", "auto", "DisplayName=", "Floo Host");
             }
 
-            Sc("description", HostService.ServiceId, "Lets this PC's owner see and control it from their other paired PCs. Part of Floo.");
+            Sc("description", HostService.ServiceId, "Lets this PC's owner see and control it from their other PCs on Tailscale. Part of Floo.");
             Sc("failure", HostService.ServiceId, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/30000");
             return exists ? "updated" : "created";
         });
@@ -229,13 +229,13 @@ internal static class Installer
             : "Floo is installed, but the host has not answered yet. Open \"Floo - check this PC\" from the Start Menu in a moment.");
         Console.WriteLine();
         Console.WriteLine("Next, from the Start Menu:");
-        Console.WriteLine("  Floo                    your PCs: connect to one, or let another PC connect to this one");
+        Console.WriteLine("  Floo                    your PCs: connect to one, and the admin panel");
         Console.WriteLine("  Floo - check this PC    check the settings a restart depends on");
         if (allowFrom == TailscaleRange && !ruleExists)
         {
             Console.WriteLine();
-            Console.WriteLine("The firewall rule admits every device on your Tailscale network. Only paired devices get further,");
-            Console.WriteLine("but you can narrow it: run FlooInstall.exe again and give it your other PCs' Tailscale addresses.");
+            Console.WriteLine("The firewall rule admits every device on your Tailscale network. Floo's admin panel decides which");
+            Console.WriteLine("of your Windows PCs get further: out of the box, all of them. Open Floo to set an admin password.");
         }
 
         return 0;
@@ -316,8 +316,8 @@ internal static class Installer
             });
 
             Console.WriteLine();
-            Console.WriteLine("Floo is uninstalled. This PC's key and its list of paired devices were kept, so installing");
-            Console.WriteLine("again needs no new pairing. To remove those too, delete this folder as administrator:");
+            Console.WriteLine("Floo is uninstalled. This PC's key, its admin panel settings and password were kept, so installing");
+            Console.WriteLine("again brings them back. To remove those too, delete this folder as administrator:");
             Console.WriteLine(@"  C:\Windows\System32\config\systemprofile\AppData\Local\Floo");
             return 0;
         }
@@ -331,7 +331,7 @@ internal static class Installer
     }
 
     public static string DescribeStatus(string[] fields) => fields.Length >= 6
-        ? $"listening on {fields[0]}, {fields[1]} paired viewer(s), running as {(fields[2] == "service" ? "the service" : "an app")}, " +
+        ? $"listening on {fields[0]}, {fields[1]}, running as {(fields[2] == "service" ? "the service" : "an app")}, " +
           $"screen on the {fields[3]} desktop, {fields[4]}, {fields[5]}"
         : string.Join(", ", fields);
 

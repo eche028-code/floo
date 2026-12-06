@@ -4,7 +4,7 @@ using Floo.Core.Wire;
 namespace Floo.Core.Net;
 
 /// <summary>
-/// What a host does with a paired viewer's connection beyond answering pings: share the
+/// What a host does with a viewer's connection beyond answering pings: share the
 /// screen, apply input. The listener creates one per connection and feeds it every frame
 /// that arrives on the video and input channels.
 /// </summary>

@@ -9,7 +9,7 @@ public static class AppInfo
 public static class AppPaths
 {
     /// <summary>
-    /// Where a role ("host" or "viewer") keeps its key and paired-device list.
+    /// Where a role ("host" or "viewer") keeps its key, logs and, for the host, its access settings.
     /// Set FLOO_DATA_DIR to move it, for example in tests.
     /// </summary>
     public static string DataDirectory(string role)

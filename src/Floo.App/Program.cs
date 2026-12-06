@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Floo.Core;
 using Floo.Core.Net;
-using Floo.Core.Security;
 
 namespace Floo.App;
 
@@ -12,8 +10,8 @@ namespace Floo.App;
 /// </summary>
 internal static partial class Program
 {
-    /// <summary>Opens only the pairing-code window. The address book starts Floo this way, as administrator.</summary>
-    public const string PairingCodeArgument = "--pairing-code";
+    /// <summary>Removes a forgotten admin password, then exits. The password window starts Floo this way, as administrator.</summary>
+    public const string ResetPasswordArgument = "--reset-admin-password";
 
     /// <summary>Given, with the old version, to the new Floo.exe that an update opens.</summary>
     private const string AfterUpdateArgument = "--after-update";
@@ -23,11 +21,17 @@ internal static partial class Program
     {
         ApplicationConfiguration.Initialize();
 
-        if (args is [PairingCodeArgument])
+        if (args is [ResetPasswordArgument])
         {
-            using var pairing = new PairingCodeForm { StartPosition = FormStartPosition.CenterScreen };
-            Application.Run(pairing);
-            return 0;
+            var reply = LocalAccess.ResetPasswordAsync().GetAwaiter().GetResult();
+            MessageBox.Show(
+                reply.Ok
+                    ? "The admin password is removed. Open the admin panel again to choose a new one."
+                    : reply.Error ?? "The password could not be removed.",
+                "Floo",
+                MessageBoxButtons.OK,
+                reply.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Error);
+            return reply.Ok ? 0 : 1;
         }
 
         string? updatedFrom = null;
@@ -69,18 +73,7 @@ internal static partial class Program
             return null;
         }
 
-        TrustStore hosts;
-        try
-        {
-            hosts = TrustStore.Open(Path.Combine(AppPaths.DataDirectory("viewer"), "hosts.json"));
-        }
-        catch (InvalidDataException e)
-        {
-            MessageBox.Show(e.Message, "Floo", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return null;
-        }
-
-        using var form = new AddressBookForm(hosts, Tailnet.ReadAsync) { UpdatedFrom = updatedFrom };
+        using var form = new AddressBookForm(Tailnet.ReadAsync) { UpdatedFrom = updatedFrom };
         var waiting = ThreadPool.RegisterWaitForSingleObject(
             showRequest,
             (_, _) =>

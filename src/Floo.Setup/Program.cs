@@ -185,7 +185,7 @@ internal static class Setup
 
     private static void Introduce(string target, Options options)
     {
-        Console.WriteLine("Floo lets you see and control this PC from your other paired PCs, and them from this one.");
+        Console.WriteLine("Floo lets you see and control this PC from your other Windows PCs on Tailscale, and them from this one.");
         Console.WriteLine("Setup will:");
         Console.WriteLine($"  - copy the program to {target}");
         Console.WriteLine("  - add a Windows service, \"Floo Host\", that starts with Windows so this PC can be reached");
@@ -198,7 +198,8 @@ internal static class Setup
 
         Console.WriteLine("  - list Floo under Settings > Apps > Installed apps, and in the Start Menu");
         Console.WriteLine();
-        Console.WriteLine("Nobody can connect until you pair another PC with this one afterwards.");
+        Console.WriteLine("Out of the box every Windows PC on your Tailscale network may connect. To limit that, open Floo");
+        Console.WriteLine("afterwards and choose \"Admin panel\"; the first time, it asks you to choose a password for it.");
         Console.WriteLine();
     }
 
@@ -265,7 +266,7 @@ internal static class Setup
     {
         Console.WriteLine("Which PCs will control this one? Type their Tailscale addresses (they start with 100.),");
         Console.WriteLine("separated by commas, and the firewall will admit only those. Leave it empty to admit any device");
-        Console.WriteLine("on your Tailscale network; either way, only devices you pair can get any further.");
+        Console.WriteLine("on your Tailscale network; either way, Floo's admin panel decides which PCs get any further.");
         while (true)
         {
             Console.Write("Address: ");

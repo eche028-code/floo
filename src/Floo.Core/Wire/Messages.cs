@@ -7,8 +7,8 @@ public enum ControlType : byte
 {
     Hello = 1,
     HelloAck = 2,
-    PairRequest = 3,
-    PairResult = 4,
+
+    // 3 and 4 carried pairing codes, which Floo no longer uses.
     Ping = 5,
     Pong = 6,
     Bye = 7,
@@ -16,14 +16,14 @@ public enum ControlType : byte
 
 public enum HelloMode : byte
 {
-    /// <summary>An already-paired viewer opening a normal session.</summary>
+    /// <summary>A viewer opening a normal session.</summary>
     Session = 1,
 
-    /// <summary>A new viewer redeeming a pairing code.</summary>
+    /// <summary>A viewer from an older Floo redeeming a pairing code. Floo no longer pairs: hosts answer <see cref="HelloStatus.PairingClosed"/>.</summary>
     Pair = 2,
 
     /// <summary>
-    /// A paired viewer asking the host to update Floo. Answered whatever protocol version the
+    /// A viewer asking the host to update Floo. Answered whatever protocol version the
     /// viewer speaks; see <see cref="UpdateRequest"/>.
     /// </summary>
     Update = 3,
@@ -32,7 +32,7 @@ public enum HelloMode : byte
 /// <summary>What a session wants with the host's screen. The host shares its screen with one viewer at a time.</summary>
 public enum ScreenClaim : byte
 {
-    /// <summary>Not the screen: pings and pairing. Never turned away for being busy.</summary>
+    /// <summary>Not the screen: pings. Never turned away for being busy.</summary>
     None = 0,
 
     /// <summary>The screen, if nobody else is using it.</summary>
@@ -46,18 +46,15 @@ public enum HelloStatus : byte
 {
     Ok = 0,
     VersionMismatch = 1,
-    NotPaired = 2,
+
+    /// <summary>The host's admin panel does not let this viewer in. (For an older host: the viewer is not paired with it.)</summary>
+    NotAllowed = 2,
+
+    /// <summary>The answer to a pairing attempt from an older Floo.</summary>
     PairingClosed = 3,
 
     /// <summary>Another viewer is using the screen. The acknowledgement's detail names it.</summary>
     Busy = 4,
-}
-
-public enum PairStatus : byte
-{
-    Accepted = 0,
-    WrongCode = 1,
-    PairingClosed = 2,
 }
 
 /// <summary>First message on every connection, viewer to host. The version always comes first.</summary>
@@ -98,7 +95,7 @@ public sealed record Hello(ushort ProtocolVersion, HelloMode Mode, string Device
 }
 
 /// <summary>
-/// A paired PC asking this one to update Floo to the newest release. Sent in place of a
+/// A PC asking this one to update Floo to the newest release. Sent in place of a
 /// <see cref="Hello"/>, laid out like one with mode <see cref="HelloMode.Update"/>: version,
 /// mode, claim, name, app version.
 ///
@@ -149,7 +146,8 @@ public enum UpdateReplyStatus : byte
     /// <summary>The host runs a Floo too old to be updated from another PC.</summary>
     NotSupported = 1,
 
-    NotPaired = 2,
+    /// <summary>The host's admin panel does not let the asking PC in.</summary>
+    NotAllowed = 2,
 
     /// <summary>Another PC is using the host's screen. The detail names it.</summary>
     Busy = 4,
@@ -241,38 +239,6 @@ public sealed record HelloAck(ushort ProtocolVersion, HelloStatus Status, string
         var detail = detailText.Length == 0 ? string.Empty : DeviceNames.Clean(detailText);
         reader.End();
         return new HelloAck(version, (HelloStatus)status, name, detail);
-    }
-}
-
-/// <summary>Carries the one-time secret from a pairing code. Sent only after the host has proved its identity.</summary>
-public sealed record PairRequest(byte[] Secret)
-{
-    public byte[] Encode() => new WireWriter().WriteBytes(Secret).ToArray();
-
-    public static PairRequest Decode(ReadOnlySpan<byte> payload)
-    {
-        var reader = new WireReader(payload);
-        var secret = reader.ReadBytes(64).ToArray();
-        reader.End();
-        return new PairRequest(secret);
-    }
-}
-
-public sealed record PairResult(PairStatus Status)
-{
-    public byte[] Encode() => new WireWriter().WriteByte((byte)Status).ToArray();
-
-    public static PairResult Decode(ReadOnlySpan<byte> payload)
-    {
-        var reader = new WireReader(payload);
-        var status = reader.ReadByte();
-        if (status > (byte)PairStatus.PairingClosed)
-        {
-            throw new ProtocolException($"Unknown pairing status {status}.");
-        }
-
-        reader.End();
-        return new PairResult((PairStatus)status);
     }
 }
 

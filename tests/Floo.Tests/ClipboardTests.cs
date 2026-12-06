@@ -3,7 +3,7 @@ using System.Text;
 using Floo.Core.Clipboard;
 using Floo.Core.Net;
 using Floo.Core.Wire;
-using static Floo.Tests.PairingAndSessionTests;
+using static Floo.Tests.SessionTests;
 using static Floo.Tests.VideoAndInputTests;
 
 namespace Floo.Tests;
@@ -254,7 +254,7 @@ public class ClipboardTests
         var hostDevice = new FakeClipboard();
         await using var host = TestHost.Start("Desktop", context => new ClipboardOnlySession(context, hostDevice));
         using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
 
         var viewerDevice = new FakeClipboard();
         var events = new ClipboardEvents();

@@ -11,8 +11,8 @@ using WinFormsTimer = System.Windows.Forms.Timer;
 namespace Floo.App;
 
 /// <summary>
-/// The window that opens when you start Floo: the PCs this one can connect to, whether each
-/// is online, and the way to pair with more.
+/// The window that opens when you start Floo: your Windows PCs on Tailscale that this one may
+/// connect to, whether each is online and runs Floo, and the way into the admin panel.
 ///
 /// Floo connects to one PC at a time. While a session is open its row says so, and choosing
 /// another PC offers to switch. The same rule holds across programs: a "floo-viewer connect"
@@ -21,9 +21,12 @@ namespace Floo.App;
 internal sealed partial class AddressBookForm : Form
 {
     private const int RefreshSeconds = 15;
+    private static readonly TimeSpan ProbeEvery = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(3);
 
-    private readonly TrustStore _hosts;
     private readonly Func<CancellationToken, Task<TailnetSnapshot?>> _readTailnet;
+    private readonly Dictionary<string, bool> _hasFloo = [];
+    private readonly Dictionary<string, DateTime> _probedAt = [];
     private readonly Label _thisPc = new();
     private readonly TableLayoutPanel _banner = new();
     private readonly Label _bannerText = new();
@@ -37,10 +40,10 @@ internal sealed partial class AddressBookForm : Form
 
     private AddressBookView? _view;
     private TailnetSnapshot? _tailnet;
+    private AccessView? _access;
     private string _layoutKey = string.Empty;
-    private bool _showOthers;
-    private bool _othersToggled;
     private bool _refreshing;
+    private bool _probing;
     private DateTime _lastRefresh;
 
     // The one session this PC may have open, and the one attempt that may be under way.
@@ -53,9 +56,8 @@ internal sealed partial class AddressBookForm : Form
     private TaskCompletionSource? _windowClosed;
     private bool _closeWhenDisconnected;
 
-    public AddressBookForm(TrustStore hosts, Func<CancellationToken, Task<TailnetSnapshot?>> readTailnet)
+    public AddressBookForm(Func<CancellationToken, Task<TailnetSnapshot?>> readTailnet)
     {
-        _hosts = hosts;
         _readTailnet = readTailnet;
 
         Text = "Floo";
@@ -125,7 +127,7 @@ internal sealed partial class AddressBookForm : Form
         _stack.Padding = new Padding(0, 0, 0, 12);
         _list.Controls.Add(_stack);
 
-        // Bottom band: pairing, both ways.
+        // Bottom band: the admin panel.
         var footer = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
@@ -135,12 +137,11 @@ internal sealed partial class AddressBookForm : Form
             Padding = new Padding(16, 12, 16, 12),
             WrapContents = true,
         };
-        var add = FooterButton("Add a PC...", "Pair with another PC so that this one can connect to it");
-        add.Click += (_, _) => OpenAddPc(null);
-        var share = FooterButton("Let another PC connect to this one...", "Show a one-time code that lets another PC connect to this one");
-        share.Click += async (_, _) => await LetAnotherPcConnectAsync();
-        footer.Controls.Add(add);
-        footer.Controls.Add(share);
+        var admin = FooterButton(
+            "Admin panel...",
+            "Choose which PCs may connect to this one and which this PC may connect to, check for updates, change the password");
+        admin.Click += async (_, _) => await OpenAdminPanelAsync();
+        footer.Controls.Add(admin);
 
         BuildUpdateStrip();
 
@@ -248,32 +249,72 @@ internal sealed partial class AddressBookForm : Form
         _refreshing = true;
         try
         {
-            var hosts = Task.Run(() => _hosts.Peers);
+            var access = LocalAccess.GetAsync();
             var tailnet = await _readTailnet(CancellationToken.None);
-            IReadOnlyList<PeerRecord> paired;
-            try
-            {
-                paired = await hosts;
-            }
-            catch (InvalidDataException e)
-            {
-                ShowBanner(BannerKind.Error, e.Message);
-                paired = [];
-            }
-
+            _access = await access;
             if (IsDisposed)
             {
                 return;
             }
 
             _tailnet = tailnet;
-            _view = AddressBook.Build(paired, tailnet, DeviceNames.Local);
+            Rebuild();
             _lastRefresh = DateTime.UtcNow;
-            Render();
+            _ = ProbeAsync();
         }
         finally
         {
             _refreshing = false;
+        }
+    }
+
+    /// <summary>Puts the list together again from what is known now, and shows it.</summary>
+    private void Rebuild()
+    {
+        // Without the service (Floo not installed here), nothing limits where this PC connects.
+        _view = AddressBook.Build(_tailnet, _access?.Settings ?? new AccessSettings(), _hasFloo);
+        Render();
+    }
+
+    /// <summary>
+    /// Finds out which of the online PCs Floo answers on, each at most once a minute, and
+    /// shows it. The check only opens Floo's port and closes it again.
+    /// </summary>
+    private async Task ProbeAsync()
+    {
+        if (_probing || _view is not { } view)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var due = view.Pcs
+            .Where(e => e.Presence == Presence.Online && (!_probedAt.TryGetValue(e.Key, out var at) || now - at > ProbeEvery))
+            .ToList();
+        if (due.Count == 0)
+        {
+            return;
+        }
+
+        _probing = true;
+        try
+        {
+            var results = await Task.WhenAll(due.Select(async e =>
+                (e.Key, Answers: await FlooProbe.AnswersAsync(e.Device.Address, Protocol.DefaultPort, ProbeTimeout))));
+            foreach (var (key, answers) in results)
+            {
+                _hasFloo[key] = answers;
+                _probedAt[key] = DateTime.UtcNow;
+            }
+
+            if (!IsDisposed)
+            {
+                Rebuild();
+            }
+        }
+        finally
+        {
+            _probing = false;
         }
     }
 
@@ -292,22 +333,15 @@ internal sealed partial class AddressBookForm : Form
         };
         _thisPc.ForeColor = _tailnet is { Running: true } ? Theme.Muted : Theme.WarnText;
 
-        if (!_othersToggled)
-        {
-            _showOthers = view.Paired.Count == 0;
-        }
-
-        var key = string.Join('|', view.Paired.Select(e => e.Key)) + '#' +
-                  (_showOthers ? string.Join('|', view.Others.Select(e => e.Key)) : $"{view.Others.Count} hidden") +
-                  $"@{DeviceDpi}";
+        var key = string.Join('|', view.Pcs.Select(e => e.Key)) + $"#{view.Hidden}#{view.TailnetKnown}@{DeviceDpi}";
         if (key != _layoutKey)
         {
-            Rebuild(view);
+            Lay(view);
             _layoutKey = key;
         }
         else
         {
-            var latest = view.Paired.Concat(view.Others).ToDictionary(e => e.Key);
+            var latest = view.Pcs.ToDictionary(e => e.Key);
             foreach (var row in _rows)
             {
                 if (latest.TryGetValue(row.Entry.Key, out var entry))
@@ -321,7 +355,7 @@ internal sealed partial class AddressBookForm : Form
         WrapLabels();
     }
 
-    private void Rebuild(AddressBookView view)
+    private void Lay(AddressBookView view)
     {
         _stack.SuspendLayout();
         var old = _stack.Controls.Cast<Control>().ToList();
@@ -340,49 +374,28 @@ internal sealed partial class AddressBookForm : Form
 
         _rows.Clear();
 
-        AddToStack(SectionLabel("PCS YOU CAN CONNECT TO"));
-        if (view.Paired.Count == 0)
+        AddToStack(SectionLabel("YOUR PCS ON TAILSCALE"));
+        if (!view.TailnetKnown)
         {
-            AddToStack(Note(
-                "None yet. To connect to another PC, pair with it once: on that PC, open Floo and choose " +
-                "\"Let another PC connect to this one\". Then choose \"Add a PC\" here and type the code it shows."));
+            AddToStack(Note("Floo finds your other PCs through Tailscale. Start Tailscale on this PC to see them."));
+        }
+        else if (view.Pcs.Count == 0)
+        {
+            AddToStack(Note(view.Hidden > 0
+                ? "This PC's admin panel does not let it connect to any of your PCs."
+                : "No other Windows PCs are on your Tailscale network yet."));
         }
 
-        foreach (var entry in view.Paired)
+        foreach (var entry in view.Pcs)
         {
             AddRow(new PcRow(entry, Px, OnPrimary, ShowMenu));
         }
 
-        if (view.Others.Count > 0)
+        if (view.Hidden > 0 && view.Pcs.Count > 0)
         {
-            var toggle = new LinkLabel
-            {
-                Text = _showOthers
-                    ? $"Hide the other Windows PCs on your Tailscale network ({view.Others.Count})"
-                    : $"Show the other Windows PCs on your Tailscale network ({view.Others.Count})",
-                AutoSize = true,
-                LinkColor = Theme.Accent,
-                ActiveLinkColor = Theme.Accent,
-                LinkBehavior = LinkBehavior.HoverUnderline,
-                Margin = new Padding(Px(20), Px(18), 0, Px(6)),
-            };
-            toggle.LinkClicked += (_, _) =>
-            {
-                _showOthers = !_showOthers;
-                _othersToggled = true;
-                Render();
-            };
-            AddToStack(toggle);
-
-            if (_showOthers)
-            {
-                AddToStack(Note(
-                    "Not paired yet. Pairing needs a code from the PC itself, so being on the network lets no one in."));
-                foreach (var entry in view.Others)
-                {
-                    AddRow(new PcRow(entry, Px, OnPrimary, onMore: null));
-                }
-            }
+            AddToStack(Note(view.Hidden == 1
+                ? "1 more of your PCs is not listed: this PC's admin panel does not let it connect to it."
+                : $"{view.Hidden} more of your PCs are not listed: this PC's admin panel does not let it connect to them."));
         }
 
         _stack.ResumeLayout(true);
@@ -457,12 +470,6 @@ internal sealed partial class AddressBookForm : Form
 
     private void OnPrimary(PcRow row)
     {
-        if (!row.Entry.IsPaired)
-        {
-            OpenAddPc(row.Entry);
-            return;
-        }
-
         switch (row.State)
         {
             case RowState.Connected:
@@ -472,7 +479,7 @@ internal sealed partial class AddressBookForm : Form
                 _connecting?.Cancel();
                 break;
             case RowState.Idle:
-                _ = ConnectAsync(row.Entry, viewOnly: row.Entry.IsThisPc);
+                _ = ConnectAsync(row.Entry, viewOnly: false);
                 break;
         }
     }
@@ -488,48 +495,26 @@ internal sealed partial class AddressBookForm : Form
         }
         else
         {
-            menu.Items.Add("Connect", null, (_, _) => _ = ConnectAsync(entry, viewOnly: entry.IsThisPc));
+            menu.Items.Add("Connect", null, (_, _) => _ = ConnectAsync(entry, viewOnly: false));
             menu.Items.Add("Watch only (no keyboard or mouse)", null, (_, _) => _ = ConnectAsync(entry, viewOnly: true));
         }
 
-        if (!entry.IsThisPc)
-        {
-            var update = menu.Items.Add($"Update Floo on {entry.Name}", null, (_, _) => _ = UpdateOtherPcAsync(entry));
-            update.Enabled = row.State != RowState.Connecting;
-        }
-
-        menu.Items.Add(new ToolStripSeparator());
-        var remove = menu.Items.Add("Remove from this list...", null, async (_, _) => await RemoveAsync(entry));
-        remove.Enabled = row.State != RowState.Connected;
+        var update = menu.Items.Add($"Update Floo on {entry.Name}", null, (_, _) => _ = UpdateOtherPcAsync(entry));
+        update.Enabled = row.State != RowState.Connecting;
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(anchor, new Point(0, anchor.Height));
-    }
-
-    private async Task RemoveAsync(AddressBookEntry entry)
-    {
-        if (entry.Host is not { } host ||
-            !Ask(
-                $"Remove {host.Name}?",
-                $"This PC will not be able to connect to {host.Name} until you pair with it again.\n\n" +
-                $"{host.Name} still lists this PC as allowed in. To take that away too, run " +
-                $"\"floo-host revoke {DeviceNames.Local}\" on {host.Name}.",
-                "Remove"))
-        {
-            return;
-        }
-
-        _hosts.Remove(host.Name);
-        await RefreshAsync();
     }
 
     // ----- Connecting, one PC at a time -----
 
     private async Task ConnectAsync(AddressBookEntry entry, bool viewOnly)
     {
-        if (_connectingKey is not null || entry.Host is not { } host)
+        if (_connectingKey is not null)
         {
             return;
         }
+
+        var host = entry.Host;
 
         if (_connection is not null)
         {
@@ -607,7 +592,7 @@ internal sealed partial class AddressBookForm : Form
         {
             ShowBanner(BannerKind.Error, entry.Presence == Presence.Offline
                 ? $"{e.Message} Tailscale says {entry.Name} is offline: is it switched on and connected to Tailscale?"
-                : $"{e.Message} Is Floo installed on {entry.Name}, and is it awake?");
+                : $"{e.Message} Is Floo installed on {entry.Name}, and is it awake? Floo has to be installed there with FlooInstall.exe.");
         }
         catch (ConnectException e) when (e.Reason == ConnectFailure.VersionMismatch)
         {
@@ -654,6 +639,8 @@ internal sealed partial class AddressBookForm : Form
     {
         _connection = connection;
         _connectedKey = entry.Key;
+        _hasFloo[entry.Key] = true;
+        _probedAt[entry.Key] = DateTime.UtcNow;
         _windowClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var window = connection.CreateWindow();
@@ -759,83 +746,73 @@ internal sealed partial class AddressBookForm : Form
         return TaskDialog.ShowDialog(this, page) == takeOver;
     }
 
-    // ----- Pairing -----
+    // ----- The admin panel -----
 
-    private async void OpenAddPc(AddressBookEntry? preset)
+    /// <summary>
+    /// Opens the admin panel after the password: the first time, choosing one. The Floo service
+    /// checks the password and keeps the settings, so the panel needs Floo installed here.
+    /// </summary>
+    private async Task OpenAdminPanelAsync()
     {
-        var candidates = (_view?.Others ?? [])
-            .Concat((_view?.Paired ?? []).Where(e => e.Device is not null && !e.IsThisPc))
-            .Select(e => e.Device!)
-            .ToList();
-        using var dialog = new AddPcForm(_hosts, candidates, preset?.Device);
-        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.PairedName is not { } name)
+        while (true)
         {
-            return;
-        }
+            var access = await LocalAccess.GetAsync();
+            if (IsDisposed)
+            {
+                return;
+            }
 
-        ShowBanner(
-            BannerKind.Good,
-            $"Paired with {name}. This PC can now connect to it. For {name} to connect to this PC as well, " +
-            "choose \"Let another PC connect to this one\" here and \"Add a PC\" on it.");
-        await RefreshAsync();
-    }
-
-    private async Task LetAnotherPcConnectAsync()
-    {
-        var (state, problem) = await Task.Run(() => (LocalHost.Probe(out var why), why));
-        switch (state)
-        {
-            case LocalHostState.Reachable:
-                using (var dialog = new PairingCodeForm())
-                {
-                    dialog.ShowDialog(this);
-                }
-
-                break;
-
-            case LocalHostState.NeedsAdministrator when !IsElevated():
-                // The installed service decides who may control this PC, so only an administrator may add to that list.
-                try
-                {
-                    using var elevated = Process.Start(new ProcessStartInfo(Environment.ProcessPath ?? Application.ExecutablePath)
-                    {
-                        UseShellExecute = true,
-                        Verb = "runas",
-                        ArgumentList = { Program.PairingCodeArgument },
-                    });
-                    ShowBanner(BannerKind.Info, "The code opens in its own window once you approve the Windows prompt.");
-                }
-                catch (Win32Exception e) when (e.NativeErrorCode == 1223)
-                {
-                    ShowBanner(BannerKind.Info, "Cancelled at the Windows prompt. Nothing was changed.");
-                }
-
-                break;
-
-            case LocalHostState.NotRunning:
+            if (access is null)
+            {
                 TaskDialog.ShowDialog(this, new TaskDialogPage
                 {
                     Caption = "Floo",
-                    Heading = "This PC is not set up to be connected to",
-                    Text = "To let your other PCs see and control this one, install Floo on it with FlooInstall.exe. " +
-                           "This PC can still connect to others without it.",
+                    Heading = "The admin panel needs Floo installed on this PC",
+                    Text = "The Floo service keeps the admin panel's settings and password, and it is not running here. " +
+                           "Install Floo on this PC with FlooInstall.exe, then open the admin panel again.",
                     Icon = TaskDialogIcon.Information,
                     Buttons = { TaskDialogButton.OK },
                 });
-                break;
+                return;
+            }
 
-            default:
-                ShowBanner(BannerKind.Error, LocalHost.Explain(state, problem));
-                break;
+            string password;
+            using (var dialog = new PasswordDialog(access.PasswordSet ? PasswordMode.Enter : PasswordMode.Create))
+            {
+                var result = dialog.ShowDialog(this);
+                if (result == DialogResult.Retry)
+                {
+                    // An administrator removed a forgotten password: start again, choosing a new one.
+                    continue;
+                }
+
+                if (result != DialogResult.OK)
+                {
+                    return;
+                }
+
+                password = dialog.Password;
+            }
+
+            // Read again now that the password is accepted: another window may have saved in between.
+            access = await LocalAccess.GetAsync() ?? access;
+            var networkPcs = (_tailnet?.Peers ?? []).Where(p => p.IsNetworkPc).ToList();
+            using var panel = new AdminPanelForm(access.Settings, password, networkPcs);
+            var saved = panel.ShowDialog(this) == DialogResult.OK;
+            if (saved)
+            {
+                ShowBanner(BannerKind.Good, "The admin panel's settings are saved. They apply to new connections from now on.");
+            }
+
+            await RefreshAsync();
+            if (panel.UpdateRequested)
+            {
+                await CheckThenUpdateAsync();
+            }
+
+            return;
         }
     }
-
-    private static bool IsElevated()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-    }
-
     // ----- Banner and questions -----
 
     private enum BannerKind

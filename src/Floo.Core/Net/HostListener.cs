@@ -11,7 +11,8 @@ namespace Floo.Core.Net;
 
 /// <summary>
 /// The host's front door. Accepts TCP connections, runs the TLS handshake, and lets a
-/// connection through to a session only when the viewer's key is on the paired list.
+/// connection through to a session only when <see cref="IViewerAccess"/> lets the PC at the
+/// other end in: on an installed host, when the admin panel's settings allow that Tailscale device.
 /// Everything a stranger can reach happens inside a short deadline and with small
 /// message limits.
 ///
@@ -22,11 +23,11 @@ namespace Floo.Core.Net;
 /// </summary>
 public sealed class HostListener(
     DeviceIdentity identity,
-    TrustStore viewers,
+    IViewerAccess access,
     string deviceName,
     Action<string> log) : IAsyncDisposable
 {
-    /// <summary>Connections allowed to be mid-handshake at once. Paired sessions are not counted.</summary>
+    /// <summary>Connections allowed to be mid-handshake at once. Sessions already let in are not counted.</summary>
     public const int MaxSigningIn = 8;
 
     private readonly SemaphoreSlim _signingIn = new(MaxSigningIn, MaxSigningIn);
@@ -34,24 +35,20 @@ public sealed class HostListener(
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Lock _gate = new();
     private TcpListener? _listener;
-    private PairingWindow? _pairing;
     private Occupant? _screen;
     private long _nextConnectionId;
 
     /// <summary>A session with no traffic for this long is dropped.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
-    /// <summary>Pause before answering a wrong pairing code, to slow guessing.</summary>
-    public TimeSpan WrongCodeDelay { get; init; } = TimeSpan.FromSeconds(1);
-
     /// <summary>
-    /// Creates the object that handles video and input for each paired connection.
+    /// Creates the object that handles video and input for each connection let in.
     /// Without one, the host answers pings and nothing else.
     /// </summary>
     public Func<HostSessionContext, IHostSession>? SessionFactory { get; init; }
 
     /// <summary>
-    /// Starts an update of Floo on this PC when a paired viewer asks for one, given that viewer's
+    /// Starts an update of Floo on this PC when a PC that is let in asks for one, given that PC's
     /// name. Without one, such requests are answered with a refusal: only the installed service
     /// can update Floo.
     /// </summary>
@@ -79,21 +76,6 @@ public sealed class HostListener(
                 return _screen?.Viewer.Name;
             }
         }
-    }
-
-    /// <summary>Opens pairing, replacing any window that was already open.</summary>
-    public PairingWindow OpenPairing(TimeSpan lifetime, int maxAttempts = 5)
-    {
-        var window = new PairingWindow(PairingCode.Create(identity.KeyHash), lifetime, maxAttempts);
-        PairingWindow? previous;
-        lock (_gate)
-        {
-            previous = _pairing;
-            _pairing = window;
-        }
-
-        previous?.Close();
-        return window;
     }
 
     /// <summary>Ends the session that has the screen, if any, telling its viewer <paramref name="reason"/>.</summary>
@@ -138,15 +120,6 @@ public sealed class HostListener(
     {
         await _shutdown.CancelAsync().ConfigureAwait(false);
         _listener?.Stop();
-
-        PairingWindow? pairing;
-        lock (_gate)
-        {
-            pairing = _pairing;
-            _pairing = null;
-        }
-
-        pairing?.Close();
 
         try
         {
@@ -203,7 +176,7 @@ public sealed class HostListener(
     }
 
     /// <summary>
-    /// Handshake, hello, and either pairing or the paired-device check. Returns null when the
+    /// Handshake, hello, and the check of who is connecting. Returns null when the
     /// connection has been dealt with and should close.
     /// </summary>
     private async Task<SignedIn?> SignInAsync(TcpClient client, string remote, CancellationToken token)
@@ -220,6 +193,13 @@ public sealed class HostListener(
             deadline.CancelAfter(Protocol.HandshakeTimeout);
             var ct = deadline.Token;
 
+            // A PC checking whether Floo runs here opens the port and closes it again without a word: not worth a log line.
+            if (await client.Client.ReceiveAsync(new byte[1], SocketFlags.Peek, ct).ConfigureAwait(false) == 0)
+            {
+                return null;
+            }
+
+            var remoteAddress = (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
             var link = await SecureTransport.AcceptAsync(client.GetStream(), identity, ct).ConfigureAwait(false);
             var keep = false;
             Occupant? occupant = null;
@@ -236,7 +216,7 @@ public sealed class HostListener(
                 if (UpdateRequest.Is(first.Payload.Span))
                 {
                     var request = UpdateRequest.Decode(first.Payload.Span);
-                    await AnswerUpdateRequestAsync(connection, link.PeerKeyHash, request, remote, token).ConfigureAwait(false);
+                    await AnswerUpdateRequestAsync(connection, remoteAddress, link.PeerKeyHash, request, remote, token).ConfigureAwait(false);
                     return null;
                 }
 
@@ -251,15 +231,16 @@ public sealed class HostListener(
                 var hello = Hello.Decode(first.Payload.Span);
                 if (hello.Mode == HelloMode.Pair)
                 {
-                    await PairAsync(connection, link.PeerKeyHash, hello, remote, ct).ConfigureAwait(false);
+                    await AckAsync(connection, HelloStatus.PairingClosed, ct).ConfigureAwait(false);
+                    log($"{remote}: \"{hello.DeviceName}\" tried to pair, which Floo no longer does; update Floo on it");
                     return null;
                 }
 
-                var viewer = viewers.FindByKey(link.PeerKeyHash);
-                if (viewer is null)
+                var admission = await access.AdmitAsync(remoteAddress, link.PeerKeyHash, ct).ConfigureAwait(false);
+                if (admission.Viewer is not { } viewer)
                 {
-                    await AckAsync(connection, HelloStatus.NotPaired, ct).ConfigureAwait(false);
-                    log($"{remote}: refused, \"{hello.DeviceName}\" is not a paired device");
+                    await AckAsync(connection, HelloStatus.NotAllowed, ct).ConfigureAwait(false);
+                    log($"{remote}: refused \"{hello.DeviceName}\": {admission.Refusal}");
                     return null;
                 }
 
@@ -308,76 +289,8 @@ public sealed class HostListener(
         }
     }
 
-    private async Task PairAsync(
-        FrameConnection connection,
-        byte[] viewerKey,
-        Hello hello,
-        string remote,
-        CancellationToken ct)
-    {
-        PairingWindow? window;
-        lock (_gate)
-        {
-            window = _pairing;
-        }
-
-        if (window is null || !window.IsOpen)
-        {
-            await AckAsync(connection, HelloStatus.PairingClosed, ct).ConfigureAwait(false);
-            log($"{remote}: pairing attempt refused, pairing is not open");
-            return;
-        }
-
-        await AckAsync(connection, HelloStatus.Ok, ct).ConfigureAwait(false);
-
-        var frame = await connection.ReadAsync(Protocol.PreAuthMaxPayload, ct).ConfigureAwait(false);
-        if (frame.Channel != Channel.Control || frame.Type != (byte)ControlType.PairRequest)
-        {
-            throw new ProtocolException("Expected a pairing request.");
-        }
-
-        var request = PairRequest.Decode(frame.Payload.Span);
-        switch (window.Redeem(request.Secret))
-        {
-            case RedeemResult.Accepted:
-                PeerRecord? stored = null;
-                try
-                {
-                    stored = viewers.Add(
-                        new PeerRecord
-                        {
-                            Name = hello.DeviceName,
-                            KeyHash = Convert.ToHexString(viewerKey),
-                            PairedAt = DateTimeOffset.UtcNow,
-                        },
-                        replaceSameName: false);
-                    log($"{remote}: paired with \"{stored.Name}\"");
-                }
-                finally
-                {
-                    window.Complete(stored);
-                }
-
-                await connection.WriteControlAsync(
-                    ControlType.PairResult, new PairResult(PairStatus.Accepted).Encode(), ct).ConfigureAwait(false);
-                break;
-
-            case RedeemResult.WrongCode:
-                log($"{remote}: wrong pairing code, {window.FailedAttempts} failed so far");
-                await Task.Delay(WrongCodeDelay, ct).ConfigureAwait(false);
-                await connection.WriteControlAsync(
-                    ControlType.PairResult, new PairResult(PairStatus.WrongCode).Encode(), ct).ConfigureAwait(false);
-                break;
-
-            default:
-                await connection.WriteControlAsync(
-                    ControlType.PairResult, new PairResult(PairStatus.PairingClosed).Encode(), ct).ConfigureAwait(false);
-                break;
-        }
-    }
-
     /// <summary>
-    /// The paired session. Pings and goodbyes are handled here; video and input frames go to
+    /// The session. Pings and goodbyes are handled here; video and input frames go to
     /// the session object the host application supplied.
     /// </summary>
     private async Task ServeAsync(FrameConnection connection, Occupant occupant, string remote, CancellationToken token)
@@ -491,23 +404,23 @@ public sealed class HostListener(
         string.Equals(a.KeyHash, b.KeyHash, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// A paired PC wants this one to update Floo. It is refused while a different PC is using
+    /// Another PC wants this one to update Floo. It is refused while a different PC is using
     /// the screen, unless it asks to take over, because updating restarts Floo and ends that
     /// session. The newest release itself is looked up by the service, from GitHub: the asker
     /// cannot choose what gets installed.
     /// </summary>
     private async Task AnswerUpdateRequestAsync(
-        FrameConnection connection, byte[] peerKeyHash, UpdateRequest request, string remote, CancellationToken token)
+        FrameConnection connection, IPAddress remoteAddress, byte[] peerKeyHash, UpdateRequest request, string remote, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(UpdateAnswerTimeout);
         var ct = deadline.Token;
 
-        var viewer = viewers.FindByKey(peerKeyHash);
-        if (viewer is null)
+        var admission = await access.AdmitAsync(remoteAddress, peerKeyHash, ct).ConfigureAwait(false);
+        if (admission.Viewer is not { } viewer)
         {
-            await ReplyAsync(UpdateReplyStatus.NotPaired, string.Empty).ConfigureAwait(false);
-            log($"{remote}: update request refused, \"{request.DeviceName}\" is not a paired device");
+            await ReplyAsync(UpdateReplyStatus.NotAllowed, string.Empty).ConfigureAwait(false);
+            log($"{remote}: update request from \"{request.DeviceName}\" refused: {admission.Refusal}");
             return;
         }
 

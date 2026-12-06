@@ -30,7 +30,7 @@ internal sealed record HostOptions(
 internal sealed class HostStartException(string message) : Exception(message);
 
 /// <summary>
-/// The running host: this PC's identity, its list of paired viewers, the network listener,
+/// The running host: this PC's identity, the admin panel's settings, the network listener,
 /// and the local control pipe. Used both when a person runs the host in a console and when
 /// the service runs it unattended.
 /// </summary>
@@ -39,7 +39,8 @@ internal sealed class HostRuntime : IDisposable
     private readonly HostOptions _options;
     private readonly Action<string> _log;
     private readonly DeviceIdentity _identity;
-    private readonly TrustStore _viewers;
+    private readonly AccessStore _access;
+    private readonly TailnetViewerAccess _viewerAccess;
     private readonly SessionPolicy _policy;
     private readonly TaskCompletionSource<IPEndPoint> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -55,7 +56,8 @@ internal sealed class HostRuntime : IDisposable
 
         var directory = AppPaths.DataDirectory("host");
         _identity = DeviceIdentity.LoadOrCreate(directory, "host");
-        _viewers = TrustStore.Open(Path.Combine(directory, "viewers.json"));
+        _access = AccessStore.Open(directory);
+        _viewerAccess = new TailnetViewerAccess(() => _access.Settings, Tailnet.ReadAsync, log);
         _policy = new SessionPolicy(
             options.AllowInput,
             options.AllowClipboard,
@@ -63,8 +65,6 @@ internal sealed class HostRuntime : IDisposable
     }
 
     public string Name { get; } = DeviceNames.Local;
-
-    public TrustStore Viewers => _viewers;
 
     public FileLog? FileLog { get; }
 
@@ -79,15 +79,6 @@ internal sealed class HostRuntime : IDisposable
             {
                 return _endpoint;
             }
-        }
-    }
-
-    /// <summary>Opens pairing for one new viewer. Returns null if the host is not listening right now.</summary>
-    public PairingWindow? OpenPairing(TimeSpan lifetime)
-    {
-        lock (_gate)
-        {
-            return _listener?.OpenPairing(lifetime);
         }
     }
 
@@ -123,7 +114,7 @@ internal sealed class HostRuntime : IDisposable
                 }
 
                 waitingLogged = false;
-                var listener = new HostListener(_identity, _viewers, Name, _log)
+                var listener = new HostListener(_identity, _viewerAccess, Name, _log)
                 {
                     SessionFactory = context => new DesktopSession(context, _policy),
 
@@ -161,8 +152,9 @@ internal sealed class HostRuntime : IDisposable
                         _endpoint = endpoint;
                     }
 
-                    _log($"listening on {endpoint} as \"{Name}\", {_viewers.Peers.Count} paired viewer(s)");
+                    _log($"listening on {endpoint} as \"{Name}\"; {DescribeAccess()}");
                     _started.TrySetResult(endpoint);
+                    _ = Task.Run(() => LogTailnetAsync(token), CancellationToken.None);
 
                     using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
                     var running = listener.RunAsync(session.Token);
@@ -215,6 +207,27 @@ internal sealed class HostRuntime : IDisposable
     }
 
     public void Dispose() => _identity.Dispose();
+
+    private string DescribeAccess()
+    {
+        try
+        {
+            return AccessDesk.Describe(_access.Settings);
+        }
+        catch (InvalidDataException e)
+        {
+            return $"nobody can connect: {e.Message}";
+        }
+    }
+
+    /// <summary>Says once whether Tailscale's device list can be read here, since every connection depends on it.</summary>
+    private async Task LogTailnetAsync(CancellationToken stop)
+    {
+        var tailnet = await Tailnet.ReadAsync(stop).ConfigureAwait(false);
+        _log(tailnet is { Running: true }
+            ? $"Tailscale lists {tailnet.Peers.Count(p => p.IsNetworkPc)} other Windows PC(s) on this network"
+            : "Tailscale's device list could not be read, so nobody can connect until it can");
+    }
 
     private async Task ServeControlAsync(CancellationToken stop)
     {
@@ -278,39 +291,11 @@ internal sealed class HostRuntime : IDisposable
                         await writer.WriteLineAsync(string.Join('\t',
                             "OK",
                             endpoint?.ToString() ?? "waiting for Tailscale",
-                            _viewers.Peers.Count,
+                            DescribeAccess(),
                             _options.UnderService ? "service" : "app",
                             InputDesktop.CurrentName() ?? "unknown",
                             _options.AllowInput ? "control" : "view-only",
                             _options.AllowClipboard ? "clipboard" : "no-clipboard")).ConfigureAwait(false);
-                        break;
-
-                    case "LIST":
-                        var peers = _viewers.Peers;
-                        await writer.WriteLineAsync($"OK\t{peers.Count}").ConfigureAwait(false);
-                        foreach (var peer in peers)
-                        {
-                            await writer.WriteLineAsync(
-                                $"{peer.Name}\t{peer.PairedAt:O}\t{peer.KeyHash[..16]}").ConfigureAwait(false);
-                        }
-
-                        break;
-
-                    case "REVOKE" when parts.Length == 2:
-                        if (_viewers.Remove(parts[1]))
-                        {
-                            _log($"viewer \"{parts[1]}\" revoked by a local command");
-                            await writer.WriteLineAsync("OK").ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            await writer.WriteLineAsync("ERR\tno paired viewer has that name").ConfigureAwait(false);
-                        }
-
-                        break;
-
-                    case "PAIR":
-                        await PairAsync(writer, pipe, stop).ConfigureAwait(false);
                         break;
 
                     case "LOGS":
@@ -347,49 +332,6 @@ internal sealed class HostRuntime : IDisposable
             {
                 // The command-line tool went away mid-conversation. Nothing to do.
             }
-        }
-    }
-
-    private async Task PairAsync(StreamWriter writer, NamedPipeServerStream pipe, CancellationToken stop)
-    {
-        const int minutes = 5;
-        var window = OpenPairing(TimeSpan.FromMinutes(minutes));
-        var endpoint = EndPoint;
-        if (window is null || endpoint is null)
-        {
-            await writer.WriteLineAsync("ERR\tthe host is not listening yet (is Tailscale up?)").ConfigureAwait(false);
-            return;
-        }
-
-        _log("pairing opened by a local command");
-        await writer.WriteLineAsync($"OK\t{endpoint.Address}\t{endpoint.Port}\t{window.Code}\t{minutes}").ConfigureAwait(false);
-
-        // Stay connected so the command can report the outcome. If the person closes it early, close pairing too.
-        var gone = WaitForClientToLeaveAsync(pipe, stop);
-        var finished = await Task.WhenAny(window.Completion, gone).ConfigureAwait(false);
-        if (finished == gone)
-        {
-            window.Close();
-            return;
-        }
-
-        var viewer = await window.Completion.ConfigureAwait(false);
-        _log(viewer is null ? "pairing closed without a new device" : $"pairing closed; \"{viewer.Name}\" can now connect");
-        await writer.WriteLineAsync($"DONE\t{viewer?.Name}").ConfigureAwait(false);
-    }
-
-    private static async Task WaitForClientToLeaveAsync(NamedPipeServerStream pipe, CancellationToken stop)
-    {
-        try
-        {
-            // The client sends nothing more, so a completed read means it closed its end.
-            var scratch = new byte[1];
-            while (await pipe.ReadAsync(scratch, stop).ConfigureAwait(false) > 0)
-            {
-            }
-        }
-        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
-        {
         }
     }
 }

@@ -1,6 +1,6 @@
 using Floo.Core.Net;
 using Floo.Core.Wire;
-using static Floo.Tests.PairingAndSessionTests;
+using static Floo.Tests.SessionTests;
 
 namespace Floo.Tests;
 
@@ -14,8 +14,8 @@ public class ScreenSharingTests
     public async Task SecondViewer_IsTurnedAway_AndToldWhoHasTheScreen()
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        using var office = await PairedViewerAsync(host, "Office");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        using var office = ViewerLetInto(host, "Office");
 
         var laptopEvents = new Events();
         await using var first = await ConnectAsync(laptop, laptopEvents);
@@ -36,8 +36,8 @@ public class ScreenSharingTests
     public async Task TakingOver_DisconnectsTheFirstViewer_AndTellsItWhy()
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        using var office = await PairedViewerAsync(host, "Office");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        using var office = ViewerLetInto(host, "Office");
 
         var laptopEvents = new Events();
         await using var first = await ConnectAsync(laptop, laptopEvents);
@@ -54,8 +54,8 @@ public class ScreenSharingTests
     public async Task TheScreenIsFreeAgain_OnceItsViewerLeaves()
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        using var office = await PairedViewerAsync(host, "Office");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        using var office = ViewerLetInto(host, "Office");
 
         var first = await ConnectAsync(laptop, new Events());
         await first.DisposeAsync();
@@ -71,7 +71,7 @@ public class ScreenSharingTests
         // After a network drop the host may not yet know the old connection is dead.
         // The viewer coming back must not be turned away by its own ghost.
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         var oldEvents = new Events();
         await using var old = await ConnectAsync(laptop, oldEvents);
@@ -87,8 +87,8 @@ public class ScreenSharingTests
     public async Task Ping_IsNotTurnedAway_WhileTheScreenIsInUse()
     {
         await using var host = TestHost.Start("Desktop", _ => new IdleSession());
-        using var laptop = await PairedViewerAsync(host, "Laptop");
-        using var office = await PairedViewerAsync(host, "Office");
+        using var laptop = ViewerLetInto(host, "Laptop");
+        using var office = ViewerLetInto(host, "Office");
 
         await using var screen = await ConnectAsync(laptop, new Events());
         await using var ping = await ConnectAsync(office, events: null);
@@ -106,7 +106,7 @@ public class ScreenSharingTests
             Interlocked.Increment(ref sessionsMade);
             return new IdleSession();
         });
-        using var laptop = await PairedViewerAsync(host, "Laptop");
+        using var laptop = ViewerLetInto(host, "Laptop");
 
         // Connecting without asking for the screen, then trying to use it anyway.
         await using var sneaky = await ConnectAsync(laptop, events: null);
@@ -135,16 +135,8 @@ public class ScreenSharingTests
         Assert.Null(OutgoingSessionLock.TryTake(name));
     }
 
-    private static async Task<TestViewer> PairedViewerAsync(TestHost host, string name)
-    {
-        var viewer = new TestViewer(name);
-        var window = host.Listener.OpenPairing(TimeSpan.FromMinutes(1));
-        await viewer.PairAsync(host, window.Code);
-        return viewer;
-    }
-
     private static Task<ViewerSession> ConnectAsync(TestViewer viewer, IViewerEvents? events, bool takeOver = false) =>
-        ViewerClient.ConnectAsync(viewer.Identity, viewer.Hosts.FindByName("Desktop")!, viewer.Name, events, takeOver);
+        ViewerClient.ConnectAsync(viewer.Identity, viewer.Host("Desktop"), viewer.Name, events, takeOver);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {

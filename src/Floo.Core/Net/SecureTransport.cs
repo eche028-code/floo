@@ -17,8 +17,9 @@ public sealed class UnexpectedKeyException(string message, Exception? inner = nu
 
 /// <summary>
 /// TLS with a certificate on both sides. Certificate chains, names and dates are ignored
-/// on purpose: the only question asked is "which public key is this?", and the answer is
-/// compared against what was pinned at pairing.
+/// on purpose: the only question asked is "which public key is this?". Who may connect is
+/// decided from the Tailscale address the connection comes from, which Tailscale vouches for;
+/// TLS keeps what is said private.
 /// </summary>
 /// <remarks>
 /// TLS 1.3 where both PCs have it, TLS 1.2 otherwise: Windows 10 has no TLS 1.3. Every TLS 1.3
@@ -32,7 +33,7 @@ public static class SecureTransport
 
     /// <summary>
     /// Host side. Any viewer that presents a certificate gets through the handshake; whether
-    /// its key is a paired one is decided by the caller, which needs the hello message first.
+    /// it may go further is decided by the caller.
     /// </summary>
     public static async Task<SecureLink> AcceptAsync(
         Stream transport,

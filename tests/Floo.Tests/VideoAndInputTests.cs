@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Floo.Core.Net;
 using Floo.Core.Wire;
-using static Floo.Tests.PairingAndSessionTests;
+using static Floo.Tests.SessionTests;
 
 namespace Floo.Tests;
 
@@ -88,7 +88,7 @@ public class VideoAndInputTests
         var screen = new FakeScreen(pictures: 5);
         await using var host = TestHost.Start("Desktop", screen.Create);
         using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
 
         var events = new RecordingEvents();
         await using var session = await viewer.ConnectAsync("Desktop", events);
@@ -115,7 +115,7 @@ public class VideoAndInputTests
         var screen = new FakeScreen(pictures: 0);
         await using var host = TestHost.Start("Desktop", screen.Create);
         using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
         await using var session = await viewer.ConnectAsync("Desktop", new RecordingEvents());
 
         session.Send(new MouseMove(10, 20));
@@ -138,7 +138,7 @@ public class VideoAndInputTests
         var screen = new FakeScreen(pictures: 0);
         await using var host = TestHost.Start("Desktop", screen.Create);
         using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
 
         var events = new RecordingEvents();
         await using var session = await viewer.ConnectAsync("Desktop", events);
@@ -158,7 +158,7 @@ public class VideoAndInputTests
     {
         await using var host = TestHost.Start("Desktop");
         using var viewer = new TestViewer("Laptop");
-        await viewer.PairAsync(host, host.Listener.OpenPairing(TimeSpan.FromMinutes(1)).Code);
+        host.LetIn(viewer);
 
         var events = new RecordingEvents();
         await using var session = await viewer.ConnectAsync("Desktop", events);

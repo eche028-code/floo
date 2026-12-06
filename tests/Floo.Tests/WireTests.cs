@@ -115,8 +115,6 @@ public class WireTests
     [Fact]
     public void ControlMessages_RoundTrip()
     {
-        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, PairRequest.Decode(new PairRequest([1, 2, 3, 4, 5]).Encode()).Secret);
-        Assert.Equal(PairStatus.WrongCode, PairResult.Decode(new PairResult(PairStatus.WrongCode).Encode()).Status);
         Assert.Equal(ulong.MaxValue - 1, PingMessage.Decode(new PingMessage(ulong.MaxValue - 1).Encode()).Sequence);
         Assert.Equal("bye", Bye.Decode(new Bye("bye").Encode()).Reason);
     }

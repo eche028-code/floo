@@ -5,6 +5,7 @@ using System.ServiceProcess;
 using Microsoft.Win32;
 using Floo.Core;
 using Floo.Core.Net;
+using Floo.Core.Security;
 
 namespace Floo.Host;
 
@@ -18,6 +19,8 @@ namespace Floo.Host;
 ///    a new one in the right place.
 /// 2. It presses Ctrl+Alt+Del when the agent asks. Windows accepts that only from a service.
 /// 3. It installs updates when asked (see <see cref="UpdateServer"/>).
+/// 4. It keeps the admin panel's settings: who may connect, and where this PC may connect to
+///    (see <see cref="AccessServer"/>).
 /// </summary>
 internal sealed partial class HostService : ServiceBase
 {
@@ -31,7 +34,9 @@ internal sealed partial class HostService : ServiceBase
     private Task _supervising = Task.CompletedTask;
     private Task _answering = Task.CompletedTask;
     private Task _updating = Task.CompletedTask;
+    private Task _access = Task.CompletedTask;
     private readonly UpdateServer _updates;
+    private readonly AccessServer _accessDesk;
 
     public HostService(string[] agentArguments)
     {
@@ -42,6 +47,7 @@ internal sealed partial class HostService : ServiceBase
         CanShutdown = true;
         CanHandleSessionChangeEvent = true;
         _updates = new UpdateServer(_log);
+        _accessDesk = new AccessServer(AccessStore.Open(AppPaths.DataDirectory("host")), _log);
     }
 
     protected override void OnStart(string[] args)
@@ -50,6 +56,7 @@ internal sealed partial class HostService : ServiceBase
         _supervising = Task.Run(SuperviseAsync);
         _answering = Task.Run(AnswerAgentAsync);
         _updating = Task.Run(() => _updates.RunAsync(_stop.Token));
+        _access = Task.Run(() => _accessDesk.RunAsync(_stop.Token));
     }
 
     protected override void OnStop() => Shutdown("service stopping");
@@ -68,7 +75,7 @@ internal sealed partial class HostService : ServiceBase
         _stop.Cancel();
         try
         {
-            Task.WaitAll([_supervising, _answering, _updating], TimeSpan.FromSeconds(8));
+            Task.WaitAll([_supervising, _answering, _updating, _access], TimeSpan.FromSeconds(8));
         }
         catch (AggregateException)
         {
