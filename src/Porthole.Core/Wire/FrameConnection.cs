@@ -46,24 +46,38 @@ public sealed class FrameConnection(Stream stream)
         return new Frame(header.Channel, header.Type, payload);
     }
 
-    public async ValueTask WriteAsync(
+    public ValueTask WriteAsync(
         Channel channel,
         byte type,
         ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken = default) =>
+        WriteAsync(channel, type, ReadOnlyMemory<byte>.Empty, payload, cancellationToken);
+
+    /// <summary>
+    /// Writes one frame whose payload is <paramref name="head"/> followed by <paramref name="body"/>.
+    /// Saves the caller from joining a small fixed prefix to a large block of data.
+    /// </summary>
+    public async ValueTask WriteAsync(
+        Channel channel,
+        byte type,
+        ReadOnlyMemory<byte> head,
+        ReadOnlyMemory<byte> body,
         CancellationToken cancellationToken = default)
     {
-        if (payload.Length > MaxPayload(channel))
+        var payloadLength = head.Length + body.Length;
+        if (payloadLength > MaxPayload(channel))
         {
-            throw new ArgumentException($"Payload too large for {channel}.", nameof(payload));
+            throw new ArgumentException($"Payload too large for {channel}.", nameof(body));
         }
 
         // Header and payload go out in one write so TLS packs them into the same record.
-        var total = FrameHeader.Size + payload.Length;
+        var total = FrameHeader.Size + payloadLength;
         var buffer = ArrayPool<byte>.Shared.Rent(total);
         try
         {
-            new FrameHeader(channel, type, 0, payload.Length).WriteTo(buffer);
-            payload.CopyTo(buffer.AsMemory(FrameHeader.Size));
+            new FrameHeader(channel, type, 0, payloadLength).WriteTo(buffer);
+            head.CopyTo(buffer.AsMemory(FrameHeader.Size));
+            body.CopyTo(buffer.AsMemory(FrameHeader.Size + head.Length));
 
             await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try

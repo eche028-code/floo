@@ -211,19 +211,23 @@ public class PairingAndSessionTests
         return port;
     }
 
-    private sealed class TestHost : IAsyncDisposable
+    internal sealed class TestHost : IAsyncDisposable
     {
         private readonly TempDirectory _directory = new();
         private readonly CancellationTokenSource _stop = new();
         private Task _running = Task.CompletedTask;
 
-        private TestHost(string name)
+        private TestHost(string name, Func<HostSessionContext, IHostSession>? sessionFactory)
         {
             Name = name;
             Identity = DeviceIdentity.LoadOrCreate(_directory.Path, "host");
             ViewersPath = Path.Combine(_directory.Path, "viewers.json");
             Viewers = TrustStore.Open(ViewersPath);
-            Listener = new HostListener(Identity, Viewers, name, Log.Enqueue) { WrongCodeDelay = TimeSpan.Zero };
+            Listener = new HostListener(Identity, Viewers, name, Log.Enqueue)
+            {
+                WrongCodeDelay = TimeSpan.Zero,
+                SessionFactory = sessionFactory,
+            };
         }
 
         public string Name { get; }
@@ -240,9 +244,9 @@ public class PairingAndSessionTests
 
         public ConcurrentQueue<string> Log { get; } = new();
 
-        public static TestHost Start(string name)
+        public static TestHost Start(string name, Func<HostSessionContext, IHostSession>? sessionFactory = null)
         {
-            var host = new TestHost(name);
+            var host = new TestHost(name, sessionFactory);
             host.EndPoint = host.Listener.Start(new IPEndPoint(IPAddress.Loopback, 0));
             host._running = host.Listener.RunAsync(host._stop.Token);
             return host;
@@ -267,7 +271,7 @@ public class PairingAndSessionTests
         }
     }
 
-    private sealed class TestViewer : IDisposable
+    internal sealed class TestViewer : IDisposable
     {
         private readonly TempDirectory _directory = new();
 
@@ -287,8 +291,8 @@ public class PairingAndSessionTests
         public Task<PeerRecord> PairAsync(TestHost host, string code) =>
             ViewerClient.PairAsync(Identity, Hosts, Name, host.EndPoint.Address.ToString(), host.EndPoint.Port, code);
 
-        public Task<ViewerSession> ConnectAsync(string hostName) =>
-            ViewerClient.ConnectAsync(Identity, Hosts.FindByName(hostName)!, Name);
+        public Task<ViewerSession> ConnectAsync(string hostName, IViewerEvents? events = null) =>
+            ViewerClient.ConnectAsync(Identity, Hosts.FindByName(hostName)!, Name, events);
 
         public void Dispose()
         {

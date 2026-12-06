@@ -10,11 +10,20 @@ you are sitting at. The PCs talk directly to each other over Tailscale.
 
 | Phase | What it delivers | State |
 |---|---|---|
-| 0 Groundwork | Pairing, encrypted connection, ping | Done on one PC; two-PC test pending |
-| 1 See and control | Live screen, keyboard and mouse | Not started |
+| 0 Groundwork | Pairing, encrypted connection, ping | Built; two-PC test pending |
+| 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
 | 2 Clipboard | Text and images, both directions | Not started |
 | 3 Always on | Windows service, login screen, survives restart | Not started |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
+
+Still open in Phase 1:
+
+- The two-PC test. Keyboard and mouse control cannot be tried from a PC to itself.
+- GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
+- Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
+- In view-only mode the remote pointer is not drawn.
+- The host runs as an ordinary app, so it cannot type into administrator windows or UAC
+  prompts, and it stops at the lock screen. Phase 3 removes these limits.
 
 ## Build and test
 
@@ -31,39 +40,60 @@ dotnet test Porthole.slnx
 Self-contained executables for a PC without .NET installed (run once per project):
 
 ```powershell
-dotnet publish src/Porthole.Host -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
+dotnet publish src/Porthole.Host -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
 ```
 
 ```powershell
-dotnet publish src/Porthole.Viewer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
+dotnet publish src/Porthole.Viewer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=embedded -o publish
 ```
 
-## Try it
+## Use it
 
-On the PC to be controlled:
+On the PC to be controlled, first check that it can capture, compress and inject input:
+
+```powershell
+.\porthole-host.exe check
+```
+
+Then start it. The first time, add `--pair` to get a one-time code:
 
 ```powershell
 .\porthole-host.exe run --pair
 ```
 
-It prints its Tailscale address and a one-time code. On the other PC:
+On the other PC, pair once with the address and code the host printed:
 
 ```powershell
 .\porthole-viewer.exe pair <address> <code>
 ```
 
+From then on, open the remote screen with no code:
+
 ```powershell
-.\porthole-viewer.exe ping <host name>
+.\porthole-viewer.exe connect <host name>
 ```
 
-After pairing, `ping` needs no code. Other commands: `porthole-host list`, `porthole-host revoke <name>`,
-`porthole-viewer list`, `porthole-viewer forget <name>`.
+Click the viewer window to send it your keyboard; click any other window to get your
+keyboard back. Ctrl+Alt+Del and Win+L always stay with the PC you are sitting at.
+
+Other commands:
+
+| Command | What it does |
+|---|---|
+| `porthole-host run --view-only` | Viewers can watch but not control |
+| `porthole-host list` / `revoke <name>` | Show or remove paired viewers |
+| `porthole-viewer connect <host> --view-only` | Watch without sending input |
+| `porthole-viewer ping <host>` | Measure the round trip |
+| `porthole-viewer watch <host>` | Receive the screen without showing it, and print speeds |
+| `porthole-viewer list` / `forget <host>` | Show or remove paired hosts |
 
 Pairing is one-directional. To control in the other direction, run the host on the second PC
 and pair the first PC's viewer with it.
 
 The host PC needs an inbound Windows Firewall rule for TCP port 38417, limited to the other
 PC's Tailscale address.
+
+Only one viewer has the screen at a time. A new connection takes over from an older one.
 
 ## How trust works
 
@@ -75,10 +105,29 @@ PC's Tailscale address.
 - After pairing, every connection is TLS 1.3 with a certificate on both sides. Each side
   accepts only the exact key it pinned at pairing.
 - The host listens on its Tailscale address only.
+- Nothing a stranger can send reaches screen capture or input. Those start only after the
+  viewer's key has matched a paired one.
+
+## How the picture gets across
+
+1. The host captures the primary display with DXGI Desktop Duplication. Windows reports a
+   frame only when something changed, so a still screen sends nothing.
+2. Each frame is converted to NV12 and compressed as H.264 in low-latency mode: no B-frames,
+   one picture out for each picture in.
+3. Frames travel on the video channel of the one TLS connection. The viewer acknowledges each
+   one; the host pauses capturing when three are unacknowledged, so delay cannot build up
+   on a slow link.
+4. The viewer decodes on its own thread and draws with Direct2D, scaled to fit the window.
+5. The mouse pointer is not part of the picture. The host sends its shape when it changes and
+   the viewer shows it as the local pointer, so it follows your hand with no delay.
 
 ## Layout
 
-- `src/Porthole.Core` shared library: wire protocol (`Wire/`), identity and pairing (`Security/`),
-  connection logic for both sides (`Net/`). The frame format is documented in `Wire/Protocol.cs`.
-- `src/Porthole.Host` and `src/Porthole.Viewer` command-line front ends.
-- `tests/Porthole.Tests` unit tests and loopback integration tests.
+- `src/Porthole.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection
+  and session logic for both sides (`Net/`). The frame format is documented in `Wire/Protocol.cs`.
+- `src/Porthole.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`),
+  pixel conversion, and the self-check (`Diagnostics/`).
+- `src/Porthole.Host` the host program: screen sharing session and input injection.
+- `src/Porthole.Viewer` the viewer program: window, decoding, keyboard and mouse capture.
+- `tests/Porthole.Tests` unit tests and loopback integration tests. They use made-up pictures
+  and never look at the real screen.

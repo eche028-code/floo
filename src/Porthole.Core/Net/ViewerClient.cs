@@ -107,11 +107,15 @@ public static class ViewerClient
         }
     }
 
-    /// <summary>Opens a session with a host paired earlier. No code is needed.</summary>
+    /// <summary>
+    /// Opens a session with a host paired earlier. No code is needed.
+    /// Pass <paramref name="events"/> to receive video; without it the session can only ping.
+    /// </summary>
     public static async Task<ViewerSession> ConnectAsync(
         DeviceIdentity identity,
         PeerRecord host,
         string deviceName,
+        IViewerEvents? events = null,
         CancellationToken cancellationToken = default)
     {
         var address = host.Address ?? throw new ArgumentException("The host record has no address.", nameof(host));
@@ -137,7 +141,7 @@ public static class ViewerClient
             {
                 var connection = new FrameConnection(link.Stream);
                 var ack = await HelloAsync(connection, HelloMode.Session, deviceName, ct).ConfigureAwait(false);
-                return new ViewerSession(tcp, link.Stream, connection, ack.DeviceName, $"{address}:{port}");
+                return new ViewerSession(tcp, link.Stream, connection, ack.DeviceName, $"{address}:{port}", events);
             }
             catch
             {
@@ -224,69 +228,5 @@ public static class ViewerClient
                 ConnectFailure.NotPaired, "The host no longer recognises this PC. Pair with it again."),
             _ => throw new ConnectException(ConnectFailure.PairingClosed, PairingClosedMessage),
         };
-    }
-}
-
-/// <summary>An open, authenticated connection from a viewer to a host.</summary>
-public sealed class ViewerSession : IAsyncDisposable
-{
-    private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(5);
-
-    private readonly TcpClient _tcp;
-    private readonly SslStream _stream;
-    private readonly FrameConnection _connection;
-    private ulong _sequence;
-
-    internal ViewerSession(TcpClient tcp, SslStream stream, FrameConnection connection, string hostName, string remote)
-    {
-        _tcp = tcp;
-        _stream = stream;
-        _connection = connection;
-        HostName = hostName;
-        Remote = remote;
-    }
-
-    public string HostName { get; }
-
-    public string Remote { get; }
-
-    /// <summary>Sends one ping and returns how long the reply took.</summary>
-    public async Task<TimeSpan> PingAsync(CancellationToken cancellationToken = default)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(PingTimeout);
-
-        var sequence = ++_sequence;
-        var started = Stopwatch.GetTimestamp();
-        await _connection.WriteControlAsync(
-            ControlType.Ping, new PingMessage(sequence).Encode(), deadline.Token).ConfigureAwait(false);
-
-        while (true)
-        {
-            var frame = await _connection.ReadAsync(cancellationToken: deadline.Token).ConfigureAwait(false);
-            if (frame.Channel == Channel.Control &&
-                frame.Type == (byte)ControlType.Pong &&
-                PingMessage.Decode(frame.Payload.Span).Sequence == sequence)
-            {
-                return Stopwatch.GetElapsedTime(started);
-            }
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        try
-        {
-            using var brief = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-            await _connection.WriteControlAsync(
-                ControlType.Bye, new Bye("viewer closed").Encode(), brief.Token).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
-        {
-            // The connection is already gone; there is nobody to say goodbye to.
-        }
-
-        await _stream.DisposeAsync().ConfigureAwait(false);
-        _tcp.Dispose();
     }
 }

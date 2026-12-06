@@ -19,7 +19,7 @@ namespace Porthole.Core.Wire;
 public static class Protocol
 {
     /// <summary>Bumped whenever a frame or message layout changes incompatibly.</summary>
-    public const ushort Version = 1;
+    public const ushort Version = 2;
 
     public const int DefaultPort = 38417;
 

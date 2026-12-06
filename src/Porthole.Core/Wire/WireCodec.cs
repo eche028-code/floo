@@ -30,6 +30,17 @@ public sealed class WireWriter
         return this;
     }
 
+    public WireWriter WriteUInt32(uint value)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(_buffer.GetSpan(4), value);
+        _buffer.Advance(4);
+        return this;
+    }
+
+    public WireWriter WriteInt16(short value) => WriteUInt16(unchecked((ushort)value));
+
+    public WireWriter WriteBool(bool value) => WriteByte(value ? (byte)1 : (byte)0);
+
     public WireWriter WriteBytes(ReadOnlySpan<byte> value)
     {
         if (value.Length > ushort.MaxValue)
@@ -64,6 +75,25 @@ public ref struct WireReader(ReadOnlySpan<byte> data)
     public ushort ReadUInt16() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
 
     public ulong ReadUInt64() => BinaryPrimitives.ReadUInt64LittleEndian(Take(8));
+
+    public uint ReadUInt32() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
+
+    public short ReadInt16() => unchecked((short)ReadUInt16());
+
+    public bool ReadBool() => ReadByte() switch
+    {
+        0 => false,
+        1 => true,
+        var other => throw new ProtocolException($"Expected 0 or 1 for a flag, got {other}."),
+    };
+
+    /// <summary>Everything not yet read. Use for a message whose tail is raw data.</summary>
+    public ReadOnlySpan<byte> ReadRest()
+    {
+        var rest = _rest;
+        _rest = default;
+        return rest;
+    }
 
     public ReadOnlySpan<byte> ReadBytes(int maxLength)
     {

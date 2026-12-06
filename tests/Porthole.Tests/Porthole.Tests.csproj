@@ -3,6 +3,7 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <RootNamespace>Porthole.Tests</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Porthole.Core\Porthole.Core.csproj" />
+    <ProjectReference Include="..\..\src\Porthole.Media\Porthole.Media.csproj" />
   </ItemGroup>
 
 </Project>

@@ -4,6 +4,7 @@ using Porthole.Core;
 using Porthole.Core.Net;
 using Porthole.Core.Security;
 using Porthole.Core.Wire;
+using Porthole.Host;
 
 return await HostCli.RunAsync(args);
 
@@ -12,9 +13,10 @@ internal static class HostCli
     private const string Usage = """
         Porthole host: runs on the PC that gets controlled.
 
-          porthole-host run [--pair] [--bind <ip>] [--port <n>]
-              Listen for paired viewers. With --pair, also accept one new viewer
-              for the next 5 minutes and print the code it needs.
+          porthole-host run [--pair] [--view-only] [--bind <ip>] [--port <n>]
+              Share this PC's screen, keyboard and mouse with paired viewers.
+              With --pair, also accept one new viewer for the next 5 minutes and
+              print the code it needs. With --view-only, viewers can watch but not control.
               Listens on this PC's Tailscale address unless --bind says otherwise.
 
           porthole-host list
@@ -22,6 +24,10 @@ internal static class HostCli
 
           porthole-host revoke <name>
               Remove a paired viewer. Takes effect on its next connection.
+
+          porthole-host check [--frames <n>] [--mbps <n>]
+              Test screen capture and video compression on this PC and report speeds.
+              Nothing is saved or sent anywhere.
         """;
 
     public static async Task<int> RunAsync(string[] args)
@@ -32,14 +38,17 @@ internal static class HostCli
             return args.Length == 0 ? 1 : 0;
         }
 
+        InputSelfCheck.UseRealPixels();
+
         try
         {
             var rest = args[1..];
             return args[0].ToLowerInvariant() switch
             {
-                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair"], ["bind", "port"])),
+                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair", "view-only"], ["bind", "port"])),
                 "list" => List(CommandLine.Parse(rest, [], [])),
                 "revoke" => Revoke(CommandLine.Parse(rest, [], [])),
+                "check" => Check(CommandLine.Parse(rest, [], ["frames", "mbps"])),
                 var other => throw new UsageException($"Unknown command \"{other}\"."),
             };
         }
@@ -87,7 +96,11 @@ internal static class HostCli
         var viewers = TrustStore.Open(Path.Combine(directory, "viewers.json"));
         var name = DeviceNames.Local;
 
-        await using var listener = new HostListener(identity, viewers, name, Log);
+        var allowInput = !options.Has("view-only");
+        await using var listener = new HostListener(identity, viewers, name, Log)
+        {
+            SessionFactory = context => new DesktopSession(context, allowInput),
+        };
         IPEndPoint endpoint;
         try
         {
@@ -104,6 +117,9 @@ internal static class HostCli
 
         Console.WriteLine($"Porthole host \"{name}\" is listening on {endpoint}");
         Console.WriteLine($"Paired viewers: {viewers.Peers.Count}");
+        Console.WriteLine(allowInput
+            ? "Paired viewers can see this screen and use its keyboard and mouse."
+            : "View-only: paired viewers can see this screen but cannot control it.");
 
         if (options.Has("pair"))
         {
@@ -173,6 +189,53 @@ internal static class HostCli
 
         Console.WriteLine($"Revoked \"{name}\". It can no longer connect.");
         return 0;
+    }
+
+    private static int Check(CommandLine options)
+    {
+        var frames = options.IntValue("frames", 180, 1, 100_000);
+        var mbps = options.IntValue("mbps", 8, 1, 100);
+
+        Console.WriteLine($"Capturing, compressing and decompressing {frames} frames of this screen...");
+        Porthole.Media.Diagnostics.PipelineReport report;
+        try
+        {
+            report = Porthole.Media.Diagnostics.PipelineCheck.Run(frames, 60, mbps * 1_000_000);
+        }
+        catch (Exception e) when (e is InvalidOperationException or SharpGen.Runtime.SharpGenException
+                                      or System.Runtime.InteropServices.COMException)
+        {
+            return Fail($"The video check failed: {e.Message}");
+        }
+
+        Console.WriteLine($"Display        {report.Width}x{report.Height} on {report.Adapter} ({report.Output})");
+        Console.WriteLine($"Encoder        {report.Encoder}");
+        if (report.RejectedSettings.Count > 0)
+        {
+            Console.WriteLine($"  refused      {string.Join(", ", report.RejectedSettings)}");
+        }
+
+        Console.WriteLine($"Frames         {report.FramesIn} in, {report.FramesEncoded} compressed, {report.FramesDecoded} decompressed");
+        Console.WriteLine($"Screen changes {report.ScreenChanges} of {report.FramesIn} frames, {report.Keyframes} keyframe(s)");
+        Console.WriteLine($"Sizes          first frame {report.FirstFrameBytes / 1024.0:F0} KB, later frames {report.AverageLaterFrameBytes / 1024.0:F1} KB on average");
+        Console.WriteLine($"Compress       {report.AverageEncodeMs:F1} ms average, {report.WorstEncodeMs:F1} ms worst");
+        Console.WriteLine($"Decompress     {report.AverageDecodeMs:F1} ms average, {report.WorstDecodeMs:F1} ms worst");
+        Console.WriteLine($"  of which     {report.ToVideoFormatMs:F1} ms converting pixels before compressing, {report.FromVideoFormatMs:F1} ms after decompressing");
+        Console.WriteLine($"Picture match  first frame {report.FirstFramePsnr:F1} dB, last frame {report.LastFramePsnr:F1} dB (40+ looks identical)");
+
+        // The host compresses and the viewer decompresses, so each side has its own budget.
+        var budget = 1000.0 / 60;
+        Console.WriteLine($"As a host      {Verdict(report.AverageEncodeMs, budget)}");
+        Console.WriteLine($"As a viewer    {Verdict(report.AverageDecodeMs, budget)}");
+
+        var input = InputSelfCheck.Run();
+        Console.WriteLine($"Keyboard       {(input.Keyboard ? "works" : "PROBLEM")}: {input.KeyboardDetail}");
+        Console.WriteLine($"Mouse          {(input.Mouse ? "works" : "PROBLEM")}: {input.MouseDetail}");
+        return report.FramesDecoded > 0 && input.Keyboard && input.Mouse ? 0 : 1;
+
+        static string Verdict(double ms, double budget) => ms < budget
+            ? $"fast enough for 60 frames a second ({ms:F1} of {budget:F1} ms used)"
+            : $"too slow for 60 frames a second ({ms:F1} ms, budget {budget:F1} ms)";
     }
 
     private static void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}");

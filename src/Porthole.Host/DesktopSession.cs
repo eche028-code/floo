@@ -1,0 +1,340 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Porthole.Core.Net;
+using Porthole.Core.Wire;
+using Porthole.Media.Capture;
+using Porthole.Media.Codec;
+using SharpGen.Runtime;
+
+namespace Porthole.Host;
+
+/// <summary>
+/// One viewer's use of this PC's desktop: streams the screen to it and applies its input.
+/// Only one viewer has the desktop at a time. A newer connection takes over from an older
+/// one, which suits a single owner who forgot to disconnect somewhere else.
+/// </summary>
+internal sealed unsafe partial class DesktopSession(HostSessionContext context, bool allowInput) : IHostSession
+{
+    /// <summary>
+    /// How many pictures may be on their way to the viewer, or waiting there, before the host
+    /// pauses capturing. This is what keeps delay from building up on a slow link: the host
+    /// skips screen updates instead of queueing them.
+    /// </summary>
+    private const int MaxFramesInFlight = 3;
+
+    private static DesktopSession? _active;
+
+    private readonly InputInjector _injector = new();
+    private readonly AutoResetEvent _ackArrived = new(false);
+    private readonly Lock _gate = new();
+    private Thread? _thread;
+    private CancellationTokenSource? _streamStop;
+    private long _lastAcked;
+    private volatile bool _keyframeRequested;
+
+    public ValueTask OnFrameAsync(Frame frame, CancellationToken cancellationToken)
+    {
+        switch (frame.Channel)
+        {
+            case Channel.Video:
+                HandleVideo(frame);
+                break;
+
+            case Channel.Input:
+                if (allowInput)
+                {
+                    HandleInput(frame);
+                }
+
+                break;
+
+            default:
+                throw new ProtocolException($"This host does not offer the {frame.Channel} channel yet.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        StopStreaming();
+        _injector.ReleaseAll();
+        Interlocked.CompareExchange(ref _active, null, this);
+        _ackArrived.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private void HandleVideo(Frame frame)
+    {
+        switch ((VideoType)frame.Type)
+        {
+            case VideoType.Start:
+                StartStreaming(VideoStart.Decode(frame.Payload.Span));
+                break;
+
+            case VideoType.Ack:
+                Interlocked.Exchange(ref _lastAcked, VideoAck.Decode(frame.Payload.Span).FrameId);
+                _ackArrived.Set();
+                break;
+
+            case VideoType.KeyframeRequest:
+                _keyframeRequested = true;
+                break;
+
+            case VideoType.Stop:
+                StopStreaming();
+                break;
+
+            default:
+                throw new ProtocolException($"Unexpected video message {frame.Type}.");
+        }
+    }
+
+    private void HandleInput(Frame frame)
+    {
+        var payload = frame.Payload.Span;
+        switch ((InputType)frame.Type)
+        {
+            case InputType.MouseMove:
+                _injector.Apply(MouseMove.Decode(payload));
+                break;
+            case InputType.MouseButton:
+                _injector.Apply(MouseButtonEvent.Decode(payload));
+                break;
+            case InputType.MouseWheel:
+                _injector.Apply(MouseWheel.Decode(payload));
+                break;
+            case InputType.Key:
+                _injector.Apply(KeyEvent.Decode(payload));
+                break;
+            default:
+                throw new ProtocolException($"Unexpected input message {frame.Type}.");
+        }
+    }
+
+    private void StartStreaming(VideoStart request)
+    {
+        StopStreaming();
+
+        // Take the desktop. Whoever had it before is told why they lost it.
+        var previous = Interlocked.Exchange(ref _active, this);
+        if (previous is not null && !ReferenceEquals(previous, this))
+        {
+            previous.TakenOver(context.Viewer.Name);
+        }
+
+        lock (_gate)
+        {
+            _streamStop = new CancellationTokenSource();
+            var stop = _streamStop.Token;
+            _thread = new Thread(() => StreamLoop(request, stop)) { IsBackground = true, Name = "Porthole screen" };
+            _thread.Start();
+        }
+    }
+
+    private void StopStreaming()
+    {
+        Thread? thread;
+        CancellationTokenSource? stop;
+        lock (_gate)
+        {
+            thread = _thread;
+            stop = _streamStop;
+            _thread = null;
+            _streamStop = null;
+        }
+
+        if (stop is null || thread is null)
+        {
+            return;
+        }
+
+        stop.Cancel();
+        thread.Join(TimeSpan.FromSeconds(3));
+        stop.Dispose();
+    }
+
+    private void TakenOver(string by) => context.Close($"\"{by}\" connected and took over the screen.");
+
+    private void StreamLoop(VideoStart request, CancellationToken stop)
+    {
+        var fps = Math.Clamp((int)request.FramesPerSecond, 5, 60);
+        var bitrate = (int)Math.Clamp(request.KilobitsPerSecond, 500, 50_000) * 1000;
+        var interval = TimeSpan.FromSeconds(1.0 / fps);
+
+        DesktopCapture? capture = null;
+        H264Encoder? encoder = null;
+        var encoded = new EncodedFrame();
+        var header = new byte[VideoFrameHeader.Size];
+        var encoderWidth = 0;
+        var encoderHeight = 0;
+        uint frameId = 0;
+        var needKeyframe = true;
+
+        long frames = 0, bytes = 0;
+        double hostMsTotal = 0;
+        var began = Stopwatch.GetTimestamp();
+
+        // Ask Windows for 1 ms timer accuracy while streaming, so pacing sleeps are not rounded up to 15 ms.
+        _ = TimeBeginPeriod(1);
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                if (capture is null)
+                {
+                    try
+                    {
+                        capture = DesktopCapture.OpenPrimary();
+                    }
+                    catch (Exception e) when (e is SharpGenException or InvalidOperationException)
+                    {
+                        // Lock screen, UAC prompt or a display change. Try again shortly.
+                        if (stop.WaitHandle.WaitOne(500))
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+
+                if (encoder is null)
+                {
+                    encoderWidth = capture.Width;
+                    encoderHeight = capture.Height;
+                    encoder = new H264Encoder(encoderWidth, encoderHeight, fps, bitrate);
+                    Write(
+                        VideoType.Config,
+                        new VideoConfig((ushort)encoderWidth, (ushort)encoderHeight, (byte)fps).Encode(),
+                        ReadOnlyMemory<byte>.Empty,
+                        stop);
+                    needKeyframe = true;
+                }
+
+                // Do not run ahead of a viewer that is still working through earlier pictures.
+                if (frameId - (uint)Interlocked.Read(ref _lastAcked) >= MaxFramesInFlight)
+                {
+                    _ackArrived.WaitOne(20);
+                    continue;
+                }
+
+                var wantKeyframe = needKeyframe || _keyframeRequested;
+                var produced = false;
+                var sizeChanged = false;
+                long acquired = 0;
+                var activeEncoder = encoder;
+                FrameHandler onFrame = (bgra, pitch, width, height) =>
+                {
+                    acquired = Stopwatch.GetTimestamp();
+                    if (width != encoderWidth || height != encoderHeight)
+                    {
+                        sizeChanged = true;
+                        return;
+                    }
+
+                    produced = activeEncoder.Encode(bgra, pitch, wantKeyframe, encoded);
+                };
+
+                // Wait at most one frame time for the screen to change, so a request for a
+                // full picture or a stop is noticed promptly even on a still screen.
+                var result = capture.TryAcquire(wantKeyframe ? 0u : (uint)Math.Ceiling(interval.TotalMilliseconds), onFrame);
+                if (result == CaptureResult.NoChange && wantKeyframe)
+                {
+                    // The viewer needs a full picture but nothing on screen has changed.
+                    capture.TryReadLast(onFrame);
+                }
+
+                if (capture.TakeCursorChange() is { } cursor)
+                {
+                    var shape = new CursorShape(
+                        (ushort)cursor.Width, (ushort)cursor.Height, (ushort)cursor.HotX, (ushort)cursor.HotY, cursor.Bgra);
+                    Write(VideoType.Cursor, shape.EncodeHead(), shape.Bgra, stop);
+                }
+
+                if (result == CaptureResult.Lost)
+                {
+                    encoder.Dispose();
+                    encoder = null;
+                    capture.Dispose();
+                    capture = null;
+                    continue;
+                }
+
+                if (sizeChanged)
+                {
+                    encoder.Dispose();
+                    encoder = null;
+                    continue;
+                }
+
+                if (!produced)
+                {
+                    if (wantKeyframe && result == CaptureResult.NoChange)
+                    {
+                        // Nothing captured yet at all. Wait a moment for the first image.
+                        stop.WaitHandle.WaitOne(5);
+                    }
+
+                    continue;
+                }
+
+                frameId++;
+                if (wantKeyframe)
+                {
+                    needKeyframe = false;
+                    _keyframeRequested = false;
+                }
+
+                var hostTime = Stopwatch.GetElapsedTime(acquired);
+                new VideoFrameHeader(frameId, encoded.IsKeyframe, (uint)hostTime.TotalMicroseconds).WriteTo(header);
+                Write(VideoType.Frame, header, encoded.Buffer.AsMemory(0, encoded.Length), stop);
+
+                frames++;
+                bytes += encoded.Length;
+                hostMsTotal += hostTime.TotalMilliseconds;
+
+                var spare = interval - Stopwatch.GetElapsedTime(acquired) - TimeSpan.FromMilliseconds(1);
+                if (spare > TimeSpan.Zero)
+                {
+                    stop.WaitHandle.WaitOne(spare);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException)
+        {
+            // The connection went away; the read loop reports it.
+        }
+        catch (Exception e)
+        {
+            context.Log($"screen sharing to \"{context.Viewer.Name}\" failed: {e.Message}");
+            context.Close("The host could not share its screen.");
+        }
+        finally
+        {
+            _ = TimeEndPeriod(1);
+            encoder?.Dispose();
+            capture?.Dispose();
+
+            var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
+            if (frames > 0)
+            {
+                context.Log(
+                    $"screen shared with \"{context.Viewer.Name}\" for {seconds:F0} s: {frames} pictures, " +
+                    $"{bytes * 8 / 1000.0 / Math.Max(seconds, 0.001):F0} kbit/s, {hostMsTotal / frames:F1} ms each on this PC");
+            }
+        }
+    }
+
+    private void Write(VideoType type, ReadOnlyMemory<byte> head, ReadOnlyMemory<byte> body, CancellationToken stop) =>
+        context.Connection.WriteAsync(Channel.Video, (byte)type, head, body, stop).AsTask().GetAwaiter().GetResult();
+
+    [LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static partial uint TimeBeginPeriod(uint milliseconds);
+
+    [LibraryImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static partial uint TimeEndPeriod(uint milliseconds);
+}

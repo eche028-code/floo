@@ -37,6 +37,12 @@ public sealed class HostListener(
     /// <summary>Pause before answering a wrong pairing code, to slow guessing.</summary>
     public TimeSpan WrongCodeDelay { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Creates the object that handles video and input for each paired connection.
+    /// Without one, the host answers pings and nothing else.
+    /// </summary>
+    public Func<HostSessionContext, IHostSession>? SessionFactory { get; init; }
+
     /// <summary>Starts listening and returns the address actually bound.</summary>
     public IPEndPoint Start(IPEndPoint bind)
     {
@@ -285,28 +291,55 @@ public sealed class HostListener(
         }
     }
 
-    /// <summary>The paired session. Phase 0 answers pings; video, input and clipboard arrive in later phases.</summary>
+    /// <summary>
+    /// The paired session. Pings and goodbyes are handled here; video and input frames go to
+    /// the session object the host application supplied.
+    /// </summary>
     private async Task ServeAsync(FrameConnection connection, PeerRecord viewer, string remote, CancellationToken token)
     {
         log($"\"{viewer.Name}\" connected from {remote}");
+
+        using var sessionStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        string? closeReason = null;
+        var context = new HostSessionContext(connection, viewer, log, reason =>
+        {
+            Interlocked.CompareExchange(ref closeReason, reason, null);
+            try
+            {
+                sessionStop.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The session already ended on its own.
+            }
+        });
+
+        var session = SessionFactory?.Invoke(context);
         try
         {
             while (true)
             {
-                using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(sessionStop.Token);
                 idle.CancelAfter(IdleTimeout);
 
                 var frame = await connection.ReadAsync(cancellationToken: idle.Token).ConfigureAwait(false);
                 if (frame.Channel != Channel.Control)
                 {
-                    throw new ProtocolException($"Channel {frame.Channel} is not in use yet.");
+                    if (session is null)
+                    {
+                        throw new ProtocolException($"This host does not offer the {frame.Channel} channel.");
+                    }
+
+                    await session.OnFrameAsync(frame, sessionStop.Token).ConfigureAwait(false);
+                    continue;
                 }
 
                 switch ((ControlType)frame.Type)
                 {
                     case ControlType.Ping:
                         var ping = PingMessage.Decode(frame.Payload.Span);
-                        await connection.WriteControlAsync(ControlType.Pong, ping.Encode(), token).ConfigureAwait(false);
+                        await connection.WriteControlAsync(ControlType.Pong, ping.Encode(), sessionStop.Token)
+                            .ConfigureAwait(false);
                         break;
 
                     case ControlType.Bye:
@@ -321,9 +354,29 @@ public sealed class HostListener(
         {
             // The viewer went away without saying goodbye. Normal on a network drop.
         }
+        catch (OperationCanceledException) when (closeReason is not null)
+        {
+            try
+            {
+                using var brief = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                await connection.WriteControlAsync(ControlType.Bye, new Bye(closeReason).Encode(), brief.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                // Could not say goodbye; the connection closes either way.
+            }
+        }
         finally
         {
-            log($"\"{viewer.Name}\" disconnected");
+            if (session is not null)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            log(closeReason is null
+                ? $"\"{viewer.Name}\" disconnected"
+                : $"\"{viewer.Name}\" disconnected: {closeReason}");
         }
     }
 

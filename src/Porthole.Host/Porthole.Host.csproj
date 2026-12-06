@@ -4,10 +4,12 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>porthole-host</AssemblyName>
     <RootNamespace>Porthole.Host</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Porthole.Core\Porthole.Core.csproj" />
+    <ProjectReference Include="..\Porthole.Media\Porthole.Media.csproj" />
   </ItemGroup>
 
 </Project>

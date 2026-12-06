@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Porthole.Core/Porthole.Core.csproj" />
     <Project Path="src/Porthole.Host/Porthole.Host.csproj" />
+    <Project Path="src/Porthole.Media/Porthole.Media.csproj" />
     <Project Path="src/Porthole.Viewer/Porthole.Viewer.csproj" />
   </Folder>
   <Folder Name="/tests/">
