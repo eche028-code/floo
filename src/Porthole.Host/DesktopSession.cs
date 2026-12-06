@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Porthole.Core.Clipboard;
 using Porthole.Core.Net;
 using Porthole.Core.Wire;
+using Porthole.Desktop;
 using Porthole.Media.Capture;
 using Porthole.Media.Codec;
 using SharpGen.Runtime;
@@ -13,7 +15,8 @@ namespace Porthole.Host;
 /// Only one viewer has the desktop at a time. A newer connection takes over from an older
 /// one, which suits a single owner who forgot to disconnect somewhere else.
 /// </summary>
-internal sealed unsafe partial class DesktopSession(HostSessionContext context, bool allowInput) : IHostSession
+internal sealed partial class DesktopSession(HostSessionContext context, bool allowInput, bool allowClipboard)
+    : IHostSession
 {
     /// <summary>
     /// How many pictures may be on their way to the viewer, or waiting there, before the host
@@ -31,6 +34,8 @@ internal sealed unsafe partial class DesktopSession(HostSessionContext context, 
     private CancellationTokenSource? _streamStop;
     private long _lastAcked;
     private volatile bool _keyframeRequested;
+    private WindowsClipboard? _clipboard;
+    private ClipboardSync? _clipboardSync;
 
     public ValueTask OnFrameAsync(Frame frame, CancellationToken cancellationToken)
     {
@@ -48,6 +53,14 @@ internal sealed unsafe partial class DesktopSession(HostSessionContext context, 
 
                 break;
 
+            case Channel.Clipboard:
+                if (allowClipboard)
+                {
+                    HandleClipboard(frame);
+                }
+
+                break;
+
             default:
                 throw new ProtocolException($"This host does not offer the {frame.Channel} channel yet.");
         }
@@ -55,13 +68,52 @@ internal sealed unsafe partial class DesktopSession(HostSessionContext context, 
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         StopStreaming();
         _injector.ReleaseAll();
+
+        if (_clipboardSync is not null)
+        {
+            await _clipboardSync.DisposeAsync().ConfigureAwait(false);
+        }
+
+        _clipboard?.Dispose();
         Interlocked.CompareExchange(ref _active, null, this);
         _ackArrived.Dispose();
-        return ValueTask.CompletedTask;
+    }
+
+    private void HandleClipboard(Frame frame)
+    {
+        if ((ClipboardType)frame.Type != ClipboardType.Start)
+        {
+            _clipboardSync?.OnFrame(frame.Type, frame.Payload);
+            return;
+        }
+
+        if (_clipboardSync is not null)
+        {
+            return;
+        }
+
+        // The viewer asked to share clipboards. From here on, what is copied on this PC goes
+        // to it and what it copies comes here. The viewer offers its current content first.
+        try
+        {
+            _clipboard = new WindowsClipboard();
+        }
+        catch (InvalidOperationException e)
+        {
+            context.Log($"clipboard sharing is off for \"{context.Viewer.Name}\": {e.Message}");
+            return;
+        }
+
+        _clipboardSync = new ClipboardSync(
+            _clipboard,
+            (type, payload, ct) => context.Connection.WriteAsync(Channel.Clipboard, (byte)type, payload, ct),
+            context.Log);
+        _clipboardSync.Start(sendCurrent: false);
+        context.Log($"clipboard is shared with \"{context.Viewer.Name}\"");
     }
 
     private void HandleVideo(Frame frame)
@@ -156,7 +208,7 @@ internal sealed unsafe partial class DesktopSession(HostSessionContext context, 
 
     private void TakenOver(string by) => context.Close($"\"{by}\" connected and took over the screen.");
 
-    private void StreamLoop(VideoStart request, CancellationToken stop)
+    private unsafe void StreamLoop(VideoStart request, CancellationToken stop)
     {
         var fps = Math.Clamp((int)request.FramesPerSecond, 5, 60);
         var bitrate = (int)Math.Clamp(request.KilobitsPerSecond, 500, 50_000) * 1000;

@@ -170,7 +170,7 @@ public class VideoAndInputTests
     }
 
     /// <summary>A list that tests can wait on until it holds enough items.</summary>
-    private sealed class Collected<T>
+    internal sealed class Collected<T>
     {
         private readonly List<T> _items = [];
         private readonly SemaphoreSlim _added = new(0);
@@ -228,6 +228,10 @@ public class VideoAndInputTests
         public Collected<CursorShape> Cursors { get; } = new();
 
         public void OnCursor(CursorShape cursor) => Cursors.Add(cursor);
+
+        public void OnClipboard(byte type, ReadOnlyMemory<byte> payload)
+        {
+        }
 
         public void OnDisconnected(string reason) => Disconnected.TrySetResult(reason);
     }

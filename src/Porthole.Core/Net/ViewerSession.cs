@@ -176,8 +176,28 @@ public sealed class ViewerSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Queues a frame behind everything already waiting and completes once it has gone out.
+    /// For data sent in many pieces: waiting for each piece lets input queued in the meantime
+    /// go out between the pieces instead of behind all of them.
+    /// </summary>
+    public async ValueTask SendAsync(
+        Channel channel,
+        byte type,
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken = default)
+    {
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_outbox.Writer.TryWrite(new Outgoing(channel, type, payload, written)))
+        {
+            throw new IOException("The connection is closed.");
+        }
+
+        await written.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private bool Post(Channel channel, byte type, byte[] payload) =>
-        _outbox.Writer.TryWrite(new Outgoing(channel, type, payload));
+        _outbox.Writer.TryWrite(new Outgoing(channel, type, payload, null));
 
     private async Task SendLoopAsync()
     {
@@ -185,7 +205,16 @@ public sealed class ViewerSession : IAsyncDisposable
         {
             await foreach (var item in _outbox.Reader.ReadAllAsync(_stop.Token).ConfigureAwait(false))
             {
-                await _connection.WriteAsync(item.Channel, item.Type, item.Payload, _stop.Token).ConfigureAwait(false);
+                try
+                {
+                    await _connection.WriteAsync(item.Channel, item.Type, item.Payload, _stop.Token).ConfigureAwait(false);
+                    item.Written?.TrySetResult();
+                }
+                catch (Exception e)
+                {
+                    item.Written?.TrySetException(new IOException("The connection is closed.", e));
+                    throw;
+                }
             }
         }
         catch (Exception e) when (e is OperationCanceledException or IOException or ObjectDisposedException)
@@ -194,7 +223,12 @@ public sealed class ViewerSession : IAsyncDisposable
         }
         finally
         {
+            // Nobody waiting on a queued frame should wait forever.
             _outbox.Writer.TryComplete();
+            while (_outbox.Reader.TryRead(out var unsent))
+            {
+                unsent.Written?.TrySetException(new IOException("The connection is closed."));
+            }
         }
     }
 
@@ -219,6 +253,10 @@ public sealed class ViewerSession : IAsyncDisposable
 
                     case Channel.Video:
                         HandleVideo(frame);
+                        break;
+
+                    case Channel.Clipboard:
+                        _events?.OnClipboard(frame.Type, frame.Payload);
                         break;
 
                     default:
@@ -303,7 +341,11 @@ public sealed class ViewerSession : IAsyncDisposable
         }
     }
 
-    private readonly record struct Outgoing(Channel Channel, byte Type, byte[] Payload);
+    private readonly record struct Outgoing(
+        Channel Channel,
+        byte Type,
+        ReadOnlyMemory<byte> Payload,
+        TaskCompletionSource? Written);
 
     private sealed record PendingPing(long Started, TaskCompletionSource<TimeSpan> Done);
 }

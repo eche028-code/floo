@@ -12,13 +12,13 @@ you are sitting at. The PCs talk directly to each other over Tailscale.
 |---|---|---|
 | 0 Groundwork | Pairing, encrypted connection, ping | Built; two-PC test pending |
 | 1 See and control | Live screen, keyboard and mouse | Built and tested on one PC; two-PC test and tuning pending |
-| 2 Clipboard | Text and images, both directions | Not started |
+| 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
 | 3 Always on | Windows service, login screen, survives restart | Not started |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
-Still open in Phase 1:
+Still open in Phases 1 and 2:
 
-- The two-PC test. Keyboard and mouse control cannot be tried from a PC to itself.
+- The two-PC test. Keyboard, mouse and clipboard sharing cannot be tried from a PC to itself.
 - GPU video encoding. Compression currently runs on the CPU with Microsoft's built-in encoder.
 - Picture quality tuning. Text is sharp but fine coloured detail is softened a little.
 - In view-only mode the remote pointer is not drawn.
@@ -49,7 +49,8 @@ dotnet publish src/Porthole.Viewer -c Release -r win-x64 --self-contained true -
 
 ## Use it
 
-On the PC to be controlled, first check that it can capture, compress and inject input:
+On the PC to be controlled, first check that it can capture, compress, inject input and use
+the clipboard. The check does not disturb the desktop or touch what you have copied:
 
 ```powershell
 .\porthole-host.exe check
@@ -76,11 +77,15 @@ From then on, open the remote screen with no code:
 Click the viewer window to send it your keyboard; click any other window to get your
 keyboard back. Ctrl+Alt+Del and Win+L always stay with the PC you are sitting at.
 
+Copy on one PC and paste on the other. See "How the clipboard is shared" below.
+
 Other commands:
 
 | Command | What it does |
 |---|---|
-| `porthole-host run --view-only` | Viewers can watch but not control |
+| `porthole-host run --view-only` | Viewers can watch but not control; clipboard not shared |
+| `porthole-host run --no-clipboard` | Full control, but clipboards stay separate |
+| `porthole-viewer connect <host> --no-clipboard` | The same choice, made on the viewer |
 | `porthole-host list` / `revoke <name>` | Show or remove paired viewers |
 | `porthole-viewer connect <host> --view-only` | Watch without sending input |
 | `porthole-viewer ping <host>` | Measure the round trip |
@@ -121,13 +126,30 @@ Only one viewer has the screen at a time. A new connection takes over from an ol
 5. The mouse pointer is not part of the picture. The host sends its shape when it changes and
    the viewer shows it as the local pointer, so it follows your hand with no delay.
 
+## How the clipboard is shared
+
+- **What is shared:** plain text, and pictures such as screenshots. When a copy contains both,
+  the text is used.
+- **What is not shared:** copied files, and formatting (bold, tables, colours). Anything over
+  32 MB stays on the PC it was copied on.
+- **When:** only during a `connect` session with control. On connecting, whatever is already
+  on the viewer's clipboard is offered to the host, so "copy here, connect, paste there" works.
+  After that, each new copy on either PC goes to the other.
+- **Everything you copy is shared, passwords included,** for as long as the session is open.
+  Use `--no-clipboard` on either side to turn sharing off.
+- Large content travels in 32 KB pieces so that video and input are not held up behind it.
+- Content placed on a clipboard by Porthole is never sent back, so the two PCs cannot pass
+  the same thing back and forth.
+
 ## Layout
 
 - `src/Porthole.Core` wire protocol (`Wire/`), identity and pairing (`Security/`), connection
-  and session logic for both sides (`Net/`). The frame format is documented in `Wire/Protocol.cs`.
+  and session logic for both sides (`Net/`), and clipboard sharing rules (`Clipboard/`).
+  The frame format is documented in `Wire/Protocol.cs`.
+- `src/Porthole.Desktop` the Windows clipboard, and its self-check.
 - `src/Porthole.Media` screen capture (`Capture/`), H.264 encoder and decoder (`Codec/`),
   pixel conversion, and the self-check (`Diagnostics/`).
 - `src/Porthole.Host` the host program: screen sharing session and input injection.
 - `src/Porthole.Viewer` the viewer program: window, decoding, keyboard and mouse capture.
 - `tests/Porthole.Tests` unit tests and loopback integration tests. They use made-up pictures
-  and never look at the real screen.
+  and stand-in clipboards, and never look at the real screen or the real clipboard.

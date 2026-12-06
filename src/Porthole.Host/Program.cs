@@ -13,10 +13,12 @@ internal static class HostCli
     private const string Usage = """
         Porthole host: runs on the PC that gets controlled.
 
-          porthole-host run [--pair] [--view-only] [--bind <ip>] [--port <n>]
-              Share this PC's screen, keyboard and mouse with paired viewers.
+          porthole-host run [--pair] [--view-only] [--no-clipboard] [--bind <ip>] [--port <n>]
+              Share this PC's screen, keyboard, mouse and clipboard with paired viewers.
               With --pair, also accept one new viewer for the next 5 minutes and
-              print the code it needs. With --view-only, viewers can watch but not control.
+              print the code it needs. With --view-only, viewers can watch but not
+              control, and the clipboard is not shared. With --no-clipboard, only the
+              clipboard is left out.
               Listens on this PC's Tailscale address unless --bind says otherwise.
 
           porthole-host list
@@ -45,10 +47,11 @@ internal static class HostCli
             var rest = args[1..];
             return args[0].ToLowerInvariant() switch
             {
-                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair", "view-only"], ["bind", "port"])),
+                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair", "view-only", "no-clipboard"], ["bind", "port"])),
                 "list" => List(CommandLine.Parse(rest, [], [])),
                 "revoke" => Revoke(CommandLine.Parse(rest, [], [])),
                 "check" => Check(CommandLine.Parse(rest, [], ["frames", "mbps"])),
+                "check-clipboard" => CheckClipboardIsolated(),
                 var other => throw new UsageException($"Unknown command \"{other}\"."),
             };
         }
@@ -97,9 +100,10 @@ internal static class HostCli
         var name = DeviceNames.Local;
 
         var allowInput = !options.Has("view-only");
+        var allowClipboard = allowInput && !options.Has("no-clipboard");
         await using var listener = new HostListener(identity, viewers, name, Log)
         {
-            SessionFactory = context => new DesktopSession(context, allowInput),
+            SessionFactory = context => new DesktopSession(context, allowInput, allowClipboard),
         };
         IPEndPoint endpoint;
         try
@@ -120,6 +124,9 @@ internal static class HostCli
         Console.WriteLine(allowInput
             ? "Paired viewers can see this screen and use its keyboard and mouse."
             : "View-only: paired viewers can see this screen but cannot control it.");
+        Console.WriteLine(allowClipboard
+            ? "Clipboard: text and pictures copied on either PC are shared during a session."
+            : "Clipboard: not shared.");
 
         if (options.Has("pair"))
         {
@@ -231,11 +238,60 @@ internal static class HostCli
         var input = InputSelfCheck.Run();
         Console.WriteLine($"Keyboard       {(input.Keyboard ? "works" : "PROBLEM")}: {input.KeyboardDetail}");
         Console.WriteLine($"Mouse          {(input.Mouse ? "works" : "PROBLEM")}: {input.MouseDetail}");
-        return report.FramesDecoded > 0 && input.Keyboard && input.Mouse ? 0 : 1;
+
+        var (clipboardOk, clipboardDetail) = RunClipboardCheckInChildProcess();
+        Console.WriteLine($"Clipboard      {(clipboardOk ? "works" : "PROBLEM")}: {clipboardDetail}");
+        return report.FramesDecoded > 0 && input.Keyboard && input.Mouse && clipboardOk ? 0 : 1;
 
         static string Verdict(double ms, double budget) => ms < budget
             ? $"fast enough for 60 frames a second ({ms:F1} of {budget:F1} ms used)"
             : $"too slow for 60 frames a second ({ms:F1} ms, budget {budget:F1} ms)";
+    }
+
+    /// <summary>
+    /// The clipboard test has to be the first thing its process does, so it gets a process of its own.
+    /// </summary>
+    private static (bool Ok, string Detail) RunClipboardCheckInChildProcess()
+    {
+        if (Environment.ProcessPath is not { } self)
+        {
+            return (false, "could not start the clipboard test");
+        }
+
+        try
+        {
+            using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(self, "check-clipboard")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (child is null)
+            {
+                return (false, "could not start the clipboard test");
+            }
+
+            var output = child.StandardOutput.ReadToEnd().Trim();
+            if (!child.WaitForExit(30_000))
+            {
+                child.Kill();
+                return (false, "the clipboard test did not finish");
+            }
+
+            return (child.ExitCode == 0, output.Length > 0 ? output : $"the clipboard test ended with code {child.ExitCode}");
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return (false, $"could not start the clipboard test: {e.Message}");
+        }
+    }
+
+    /// <summary>Internal command run by "check". Prints one line and exits.</summary>
+    private static int CheckClipboardIsolated()
+    {
+        var (ok, detail) = Porthole.Desktop.ClipboardSelfCheck.RunIsolated();
+        Console.WriteLine(detail);
+        return ok ? 0 : 1;
     }
 
     private static void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}");

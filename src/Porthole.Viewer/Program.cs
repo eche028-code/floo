@@ -1,7 +1,9 @@
 ﻿using Porthole.Core;
+using Porthole.Core.Clipboard;
 using Porthole.Core.Net;
 using Porthole.Core.Security;
 using Porthole.Core.Wire;
+using Porthole.Desktop;
 using Porthole.Viewer;
 
 return await ViewerCli.RunAsync(args);
@@ -14,9 +16,11 @@ internal static class ViewerCli
           porthole-viewer pair <address> <code> [--port <n>]
               Pair with a host, using the code printed by "porthole-host run --pair".
 
-          porthole-viewer connect <host> [--view-only] [--mbps <n>] [--fps <n>]
+          porthole-viewer connect <host> [--view-only] [--no-clipboard] [--mbps <n>] [--fps <n>]
               Open a window showing the host's screen and control it with this
-              PC's mouse and keyboard. With --view-only, watch without controlling.
+              PC's mouse and keyboard. Text and pictures copied on either PC are
+              shared while connected. With --view-only, watch without controlling
+              or sharing the clipboard. With --no-clipboard, keep clipboards separate.
 
           porthole-viewer ping <host> [--count <n>]
               Connect to a paired host and measure the round trip. No code needed.
@@ -46,7 +50,7 @@ internal static class ViewerCli
             {
                 "pair" => await PairAsync(CommandLine.Parse(rest, [], ["port"])),
                 "ping" => await PingAsync(CommandLine.Parse(rest, [], ["count"])),
-                "connect" => await ConnectAsync(CommandLine.Parse(rest, ["view-only"], ["seconds", "mbps", "fps"])),
+                "connect" => await ConnectAsync(CommandLine.Parse(rest, ["view-only", "no-clipboard"], ["seconds", "mbps", "fps"])),
                 "watch" => await WatchAsync(CommandLine.Parse(rest, ["stress"], ["seconds", "mbps", "fps"])),
                 "list" => List(CommandLine.Parse(rest, [], [])),
                 "forget" => Forget(CommandLine.Parse(rest, [], [])),
@@ -161,6 +165,31 @@ internal static class ViewerCli
 
         Console.WriteLine($"Connected to \"{session.HostName}\"{(viewOnly ? " (view only)" : string.Empty)}. Close the window to disconnect.");
 
+        // Clipboard sharing goes with control: off when only watching, or when asked.
+        WindowsClipboard? clipboard = null;
+        ClipboardSync? clipboardSync = null;
+        if (!viewOnly && !options.Has("no-clipboard"))
+        {
+            try
+            {
+                clipboard = new WindowsClipboard();
+                clipboardSync = new ClipboardSync(
+                    clipboard,
+                    (type, payload, ct) => session.SendAsync(Channel.Clipboard, (byte)type, payload, ct),
+                    _ => { });
+                receiver.ClipboardFrame += clipboardSync.OnFrame;
+                await session.SendAsync(Channel.Clipboard, (byte)ClipboardType.Start, ReadOnlyMemory<byte>.Empty);
+
+                // Offer what is on this clipboard now, so "copy here, connect, paste there" works.
+                clipboardSync.Start(sendCurrent: true);
+                Console.WriteLine("Clipboard: text and pictures you copy on either PC are shared while connected.");
+            }
+            catch (InvalidOperationException e)
+            {
+                Console.WriteLine($"Clipboard sharing is off: {e.Message}");
+            }
+        }
+
         // Windows Forms needs its own single-threaded apartment thread with a message loop.
         string? endReason = null;
         var drawn = 0;
@@ -191,6 +220,13 @@ internal static class ViewerCli
         ui.SetApartmentState(ApartmentState.STA);
         ui.Start();
         await Task.Run(ui.Join);
+
+        if (clipboardSync is not null)
+        {
+            await clipboardSync.DisposeAsync();
+        }
+
+        clipboard?.Dispose();
 
         Console.WriteLine($"Disconnected. {drawn} pictures were shown.");
         if (endReason is not null)

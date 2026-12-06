@@ -46,5 +46,11 @@ public interface IViewerEvents
     /// <summary>The host's mouse pointer changed shape.</summary>
     void OnCursor(CursorShape cursor);
 
+    /// <summary>
+    /// A frame arrived on the clipboard channel. Hand it to a
+    /// <see cref="Clipboard.ClipboardSync"/>; if that throws, the connection is dropped.
+    /// </summary>
+    void OnClipboard(byte type, ReadOnlyMemory<byte> payload);
+
     void OnDisconnected(string reason);
 }

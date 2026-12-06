@@ -70,6 +70,9 @@ internal sealed unsafe class VideoReceiver : IViewerEvents, IDisposable
     /// <summary>Raised on the network thread when the host's mouse pointer changes shape.</summary>
     public event Action<CursorShape>? CursorChanged;
 
+    /// <summary>Raised on the network thread for each clipboard frame from the host.</summary>
+    public event Action<byte, ReadOnlyMemory<byte>>? ClipboardFrame;
+
     /// <summary>Raised once when the connection ends, with the reason.</summary>
     public event Action<string>? Disconnected;
 
@@ -106,6 +109,8 @@ internal sealed unsafe class VideoReceiver : IViewerEvents, IDisposable
         _queue.Add(new Item(null, header, data));
 
     public void OnCursor(CursorShape cursor) => CursorChanged?.Invoke(cursor);
+
+    public void OnClipboard(byte type, ReadOnlyMemory<byte> payload) => ClipboardFrame?.Invoke(type, payload);
 
     public void OnDisconnected(string reason)
     {

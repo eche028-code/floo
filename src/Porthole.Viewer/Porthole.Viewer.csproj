@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Porthole.Core\Porthole.Core.csproj" />
     <ProjectReference Include="..\Porthole.Media\Porthole.Media.csproj" />
+    <ProjectReference Include="..\Porthole.Desktop\Porthole.Desktop.csproj" />
   </ItemGroup>
 
   <ItemGroup>
