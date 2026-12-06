@@ -28,11 +28,12 @@ and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start
 service again if it stays stopped.
 
 0.6.2 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.2. Neither 0.6.0
-nor 0.6.1 was published. Its 216 tests pass on a Windows 10 PC and on a Windows 11 PC. Both
-PCs were updated to it by hand:
-- The Windows 10 PC runs a build still stamped 0.6.1, so its Floo window should offer it 0.6.2.
-- The Windows 11 PC, where Floo was first installed and releases are made, went from 0.5.0
-  to a build of the release commit.
+nor 0.6.1 was published. Its 216 tests pass on a Windows 10 PC and on a Windows 11 PC, and
+both run it:
+- The Windows 10 PC, asked from the Windows 11 PC's address book, answers that it already
+  has 0.6.2.
+- The Windows 11 PC, where Floo was first installed and releases are made, was updated by
+  hand from 0.5.0 to a build of the release commit.
 
 Still open:
 
@@ -42,8 +43,9 @@ Still open:
   Ctrl+Alt+Del setting and any access settings, and started the service again. The pieces of
   the button's way are tested on their own: the signature and download checks, a PC asking
   another to update over a real loopback connection, and the file swap, including its
-  roll-back. The whole of it (GitHub, service, installer, window reopening) is first tried
-  when a PC with an older Floo updates to 0.6.2, for example the Windows 10 PC.
+  roll-back. Between two real PCs, "Update Floo on..." in the address book reaches the other
+  PC, whose service reads GitHub's newest release and answers. The rest (download, installer,
+  window reopening) is first tried at the next release, since both PCs already run 0.6.2.
 - **Phase 3 is proven only in part.** On the PC where it was first installed, confirmed partly
   with `floo-host doctor`: the "Floo Host" service runs as SYSTEM, starts with Windows and
   restarts itself if it fails; it starts the agent in the signed-in session, and the agent
