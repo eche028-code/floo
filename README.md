@@ -16,7 +16,7 @@ and the way to pair with more. Any of your PCs can connect to any other, one at 
 | 2 Clipboard | Text and pictures, both directions | Built and tested on one PC; two-PC test pending |
 | 3 Always on | Installer, Windows service, login screen, survives restart | Installed and running on one PC; restart, login screen and two-PC test pending |
 | Address book | Floo's window: your PCs, online or not, connect, pair; one connection at a time | Built; windows checked as drawings with made-up PCs; never connected from the window yet |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | Built and covered by tests with a stand-in GitHub; no release published yet, so no real PC has updated |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.5.0 released and installed on one PC, whose service fetches and checks releases; no PC has updated with the button yet (that needs a 0.5.1) |
 | 4 Polish | Full screen, reconnect, tray status | Not started |
 
 Still open:
