@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>porthole-host</AssemblyName>
+    <RootNamespace>Porthole.Host</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Porthole.Core\Porthole.Core.csproj" />
+  </ItemGroup>
+
+</Project>

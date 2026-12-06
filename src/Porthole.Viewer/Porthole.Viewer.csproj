@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>porthole-viewer</AssemblyName>
+    <RootNamespace>Porthole.Viewer</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Porthole.Core\Porthole.Core.csproj" />
+  </ItemGroup>
+
+</Project>

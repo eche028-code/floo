@@ -1,0 +1,185 @@
+﻿using System.Net;
+using System.Net.Sockets;
+using Porthole.Core;
+using Porthole.Core.Net;
+using Porthole.Core.Security;
+using Porthole.Core.Wire;
+
+return await HostCli.RunAsync(args);
+
+internal static class HostCli
+{
+    private const string Usage = """
+        Porthole host: runs on the PC that gets controlled.
+
+          porthole-host run [--pair] [--bind <ip>] [--port <n>]
+              Listen for paired viewers. With --pair, also accept one new viewer
+              for the next 5 minutes and print the code it needs.
+              Listens on this PC's Tailscale address unless --bind says otherwise.
+
+          porthole-host list
+              Show paired viewers.
+
+          porthole-host revoke <name>
+              Remove a paired viewer. Takes effect on its next connection.
+        """;
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "help" or "--help" or "-h" or "/?")
+        {
+            Console.WriteLine(Usage);
+            return args.Length == 0 ? 1 : 0;
+        }
+
+        try
+        {
+            var rest = args[1..];
+            return args[0].ToLowerInvariant() switch
+            {
+                "run" => await ServeAsync(CommandLine.Parse(rest, ["pair"], ["bind", "port"])),
+                "list" => List(CommandLine.Parse(rest, [], [])),
+                "revoke" => Revoke(CommandLine.Parse(rest, [], [])),
+                var other => throw new UsageException($"Unknown command \"{other}\"."),
+            };
+        }
+        catch (UsageException e)
+        {
+            Console.Error.WriteLine(e.Message);
+            Console.Error.WriteLine();
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+        catch (InvalidDataException e)
+        {
+            return Fail(e.Message);
+        }
+    }
+
+    private static async Task<int> ServeAsync(CommandLine options)
+    {
+        if (options.Positionals.Count > 0)
+        {
+            throw new UsageException($"Unexpected argument \"{options.Positionals[0]}\".");
+        }
+
+        var port = options.IntValue("port", Protocol.DefaultPort, 1, 65535);
+
+        IPAddress? bind;
+        if (options.Value("bind") is { } bindText)
+        {
+            if (!IPAddress.TryParse(bindText, out bind))
+            {
+                throw new UsageException("--bind needs an IP address.");
+            }
+        }
+        else
+        {
+            bind = TailscaleAddress.FindLocal();
+            if (bind is null)
+            {
+                return Fail("No Tailscale address found on this PC. Start Tailscale, or pass --bind <ip>.");
+            }
+        }
+
+        var directory = AppPaths.DataDirectory("host");
+        using var identity = DeviceIdentity.LoadOrCreate(directory, "host");
+        var viewers = TrustStore.Open(Path.Combine(directory, "viewers.json"));
+        var name = DeviceNames.Local;
+
+        await using var listener = new HostListener(identity, viewers, name, Log);
+        IPEndPoint endpoint;
+        try
+        {
+            endpoint = listener.Start(new IPEndPoint(bind, port));
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            return Fail($"Port {port} on {bind} is already in use. Is another porthole-host running?");
+        }
+        catch (SocketException e)
+        {
+            return Fail($"Could not listen on {bind}:{port} ({e.SocketErrorCode}).");
+        }
+
+        Console.WriteLine($"Porthole host \"{name}\" is listening on {endpoint}");
+        Console.WriteLine($"Paired viewers: {viewers.Peers.Count}");
+
+        if (options.Has("pair"))
+        {
+            var window = listener.OpenPairing(TimeSpan.FromMinutes(5));
+            var portHint = port == Protocol.DefaultPort ? string.Empty : $" --port {port}";
+            Console.WriteLine();
+            Console.WriteLine("Pairing is open for 5 minutes. On the other PC, run:");
+            Console.WriteLine();
+            Console.WriteLine($"  porthole-viewer pair {endpoint.Address} {window.Code}{portHint}");
+            Console.WriteLine();
+            _ = window.Completion.ContinueWith(
+                finished => Log(finished.Result is { } viewer
+                    ? $"Pairing is closed. \"{viewer.Name}\" can now connect."
+                    : "Pairing closed without a new device."),
+                TaskScheduler.Default);
+        }
+
+        Console.WriteLine("Press Ctrl+C to stop.");
+
+        using var stop = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        };
+
+        await listener.RunAsync(stop.Token);
+        Console.WriteLine("Stopped.");
+        return 0;
+    }
+
+    private static int List(CommandLine options)
+    {
+        if (options.Positionals.Count > 0)
+        {
+            throw new UsageException("list takes no arguments.");
+        }
+
+        var viewers = TrustStore.Open(Path.Combine(AppPaths.DataDirectory("host"), "viewers.json")).Peers;
+        if (viewers.Count == 0)
+        {
+            Console.WriteLine("No paired viewers. Run \"porthole-host run --pair\" to add one.");
+            return 0;
+        }
+
+        foreach (var viewer in viewers)
+        {
+            Console.WriteLine($"{viewer.Name,-24} paired {viewer.PairedAt.LocalDateTime:yyyy-MM-dd HH:mm}  key {viewer.KeyHash[..16]}");
+        }
+
+        return 0;
+    }
+
+    private static int Revoke(CommandLine options)
+    {
+        if (options.Positionals.Count != 1)
+        {
+            throw new UsageException("revoke needs the viewer's name. See \"porthole-host list\".");
+        }
+
+        var name = options.Positionals[0];
+        var store = TrustStore.Open(Path.Combine(AppPaths.DataDirectory("host"), "viewers.json"));
+        if (!store.Remove(name))
+        {
+            return Fail($"No paired viewer is called \"{name}\".");
+        }
+
+        Console.WriteLine($"Revoked \"{name}\". It can no longer connect.");
+        return 0;
+    }
+
+    private static void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}");
+
+    private static int Fail(string message)
+    {
+        Console.Error.WriteLine(message);
+        return 1;
+    }
+}
