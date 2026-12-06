@@ -17,7 +17,7 @@ namespace Floo.App;
 /// </summary>
 internal sealed class AdminPanelForm : Form
 {
-    private readonly string _thisPc = DeviceNames.Local;
+    private readonly string _thisPc;
     private string _password;
     private readonly AccessChoice _incoming;
     private readonly AccessChoice _outgoing;
@@ -28,11 +28,13 @@ internal sealed class AdminPanelForm : Form
     private readonly HttpClient _http = Updater.CreateHttpClient();
     private bool _busy;
 
+    /// <param name="thisPc">This PC's name, as the address book shows it.</param>
     /// <param name="settings">The settings as the service has them now.</param>
     /// <param name="password">The admin password, already accepted by the service.</param>
     /// <param name="networkPcs">The Windows PCs on the Tailscale network, other than this one.</param>
-    public AdminPanelForm(AccessSettings settings, string password, IReadOnlyList<TailnetDevice> networkPcs)
+    public AdminPanelForm(string thisPc, AccessSettings settings, string password, IReadOnlyList<TailnetDevice> networkPcs)
     {
+        _thisPc = thisPc;
         _password = password;
         Text = "Floo admin panel";
         Icon = Theme.AppIcon;

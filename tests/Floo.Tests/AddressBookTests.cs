@@ -55,13 +55,47 @@ public class AddressBookTests
         Assert.DoesNotContain(snapshot.Peers, d => d.Name == "no-ipv4");
 
         var nas = Assert.Single(snapshot.Peers, d => d.Address.Equals(IPAddress.Parse("100.64.0.5")));
-        Assert.Equal("nas", nas.Name); // "localhost" is no name; the MagicDNS name is used instead
+        Assert.Equal("Nas", nas.Name); // "localhost" is no name; the Tailscale machine name is used instead
+        Assert.Null(nas.ComputerName);
         Assert.False(nas.IsWindows);
 
         var frontDesk = Assert.Single(snapshot.Peers, d => d.Name == "Front-Desk");
         Assert.False(frontDesk.Online);
         Assert.Equal("front-desk.example.ts.net", frontDesk.DnsName);
         Assert.Equal("nFRONT", frontDesk.Id);
+    }
+
+    [Theory]
+    [InlineData("DESKTOP-ABC1234", "front-office", "Front Office")]       // renamed in Tailscale's admin console
+    [InlineData("DESKTOP-ABC1234", "back-room-pc-2", "Back Room Pc 2")]
+    [InlineData("MSI", "msi", "MSI")]                                     // never renamed: Windows' own name, as Windows has it
+    [InlineData("Main_Server", "main-server", "Main_Server")]             // Tailscale's automatic web-safe form of it
+    [InlineData("Phone of Sam", "phone-of-sam", "Phone of Sam")]
+    [InlineData(null, "nas", "Nas")]                                        // no computer name reported
+    [InlineData("DESKTOP-ABC1234", null, "DESKTOP-ABC1234")]                // no MagicDNS name
+    [InlineData(null, null, null)]
+    public void Tailnet_CallsAPcByItsTailscaleName(string? computerName, string? machineName, string? expected)
+    {
+        Assert.Equal(expected, Tailnet.FriendlyName(computerName, machineName));
+    }
+
+    [Fact]
+    public void Tailnet_ARenamedPc_CanStillBeFoundByAnyOfItsNames()
+    {
+        var renamed = Assert.Single(Tailnet.Parse("""
+            {
+              "BackendState": "Running",
+              "Peer": { "a": { "ID": "nA", "HostName": "DESKTOP-ABC1234", "DNSName": "front-office.example.ts.net.",
+                               "OS": "windows", "TailscaleIPs": ["100.64.3.1"], "Online": true } }
+            }
+            """).Peers);
+
+        Assert.Equal("Front Office", renamed.Name);
+        Assert.Equal("DESKTOP-ABC1234", renamed.ComputerName);
+        Assert.True(renamed.IsCalled("Front Office"));
+        Assert.True(renamed.IsCalled("front-office"));
+        Assert.True(renamed.IsCalled("desktop-abc1234"));
+        Assert.False(renamed.IsCalled("Front"));
     }
 
     [Fact]
@@ -73,7 +107,7 @@ public class AddressBookTests
         Assert.True(Named("LAPTOP-2").IsNetworkPc);
         Assert.True(Named("RECEPTION").IsNetworkPc); // its own addresses, IPv6 included, are not routes
         Assert.False(Named("phone").IsNetworkPc);
-        Assert.False(Named("nas").IsNetworkPc);
+        Assert.False(Named("Nas").IsNetworkPc);
 
         Assert.True(Named("FRIENDS-PC").IsShared);
         Assert.False(Named("FRIENDS-PC").IsNetworkPc);

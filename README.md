@@ -144,6 +144,11 @@ Floo.exe opens one window per signed-in user; opening Floo again brings it to th
   and "Update Floo on ...".
 - PCs the admin panel keeps this PC from connecting to are left out, with a line saying how
   many.
+- **Names come from Tailscale.** A PC renamed in Tailscale's admin console (Machines, then
+  the PC's menu, then Edit machine name) is shown by that name, hyphens as spaces and each
+  word capitalised: `gwelup-server` shows as "Gwelup Server", on every PC, in the address
+  book, the admin panel, window titles and messages. A PC never renamed there keeps its
+  Windows name.
 - **Admin panel...** opens this PC's admin panel.
 
 ## The admin panel

@@ -126,9 +126,43 @@ public sealed class RemoteConnection : IAsyncDisposable
         _identity.Dispose();
     }
 
+    /// <summary>
+    /// True when the host is this same PC: its address is one of this PC's own. The host calls
+    /// itself by its Tailscale name, which need not match this PC's computer name, so the
+    /// names are only a fallback.
+    /// </summary>
+    private bool IsThisPc()
+    {
+        if (string.Equals(Session.HostName, DeviceNames.Local, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!System.Net.IPAddress.TryParse(Host.Address, out var address))
+        {
+            return false;
+        }
+
+        if (System.Net.IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        try
+        {
+            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .SelectMany(nic => nic.GetIPProperties().UnicastAddresses)
+                .Any(unicast => unicast.Address.Equals(address));
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return false;
+        }
+    }
+
     private async Task SetUpAsync()
     {
-        if (!ViewOnly && string.Equals(Session.HostName, DeviceNames.Local, StringComparison.OrdinalIgnoreCase))
+        if (!ViewOnly && IsThisPc())
         {
             ViewOnly = true;
             _notes.Add("The host is this same PC, so the session is view-only. Controlling a PC from itself feeds back on itself.");

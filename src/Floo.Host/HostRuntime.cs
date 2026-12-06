@@ -64,7 +64,12 @@ internal sealed class HostRuntime : IDisposable
             options.UnderService ? ServiceLink.PressCtrlAltDel : null);
     }
 
-    public string Name { get; } = DeviceNames.Local;
+    /// <summary>
+    /// What this host calls itself to viewers: its Tailscale machine name (see
+    /// <see cref="Tailnet.FriendlyName"/>), read each time it starts listening; the computer
+    /// name until then, or when Tailscale cannot be asked.
+    /// </summary>
+    public string Name { get; private set; } = DeviceNames.Local;
 
     public FileLog? FileLog { get; }
 
@@ -114,6 +119,8 @@ internal sealed class HostRuntime : IDisposable
                 }
 
                 waitingLogged = false;
+                var tailnet = await Tailnet.ReadAsync(token).ConfigureAwait(false);
+                Name = tailnet?.Self?.Name ?? DeviceNames.Local;
                 var listener = new HostListener(_identity, _viewerAccess, Name, _log)
                 {
                     SessionFactory = context => new DesktopSession(context, _policy),
@@ -154,7 +161,9 @@ internal sealed class HostRuntime : IDisposable
 
                     _log($"listening on {endpoint} as \"{Name}\"; {DescribeAccess()}");
                     _started.TrySetResult(endpoint);
-                    _ = Task.Run(() => LogTailnetAsync(token), CancellationToken.None);
+                    _log(tailnet is { Running: true }
+                        ? $"Tailscale lists {tailnet.Peers.Count(p => p.IsNetworkPc)} other Windows PC(s) on this network"
+                        : "Tailscale's device list could not be read, so nobody can connect until it can");
 
                     using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
                     var running = listener.RunAsync(session.Token);
@@ -218,15 +227,6 @@ internal sealed class HostRuntime : IDisposable
         {
             return $"nobody can connect: {e.Message}";
         }
-    }
-
-    /// <summary>Says once whether Tailscale's device list can be read here, since every connection depends on it.</summary>
-    private async Task LogTailnetAsync(CancellationToken stop)
-    {
-        var tailnet = await Tailnet.ReadAsync(stop).ConfigureAwait(false);
-        _log(tailnet is { Running: true }
-            ? $"Tailscale lists {tailnet.Peers.Count(p => p.IsNetworkPc)} other Windows PC(s) on this network"
-            : "Tailscale's device list could not be read, so nobody can connect until it can");
     }
 
     private async Task ServeControlAsync(CancellationToken stop)

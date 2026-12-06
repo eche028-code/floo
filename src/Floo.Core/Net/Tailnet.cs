@@ -6,7 +6,11 @@ using System.Text.Json;
 namespace Floo.Core.Net;
 
 /// <summary>A device on this PC's Tailscale network, as Tailscale describes it.</summary>
-/// <param name="Name">The device's own computer name.</param>
+/// <param name="Name">
+/// What to call it: the machine name it was given in Tailscale's admin console, tidied
+/// ("gwelup-server" becomes "Gwelup Server"); or, if it was never renamed there, its own
+/// computer name. See <see cref="Tailnet.FriendlyName"/>.
+/// </param>
 /// <param name="DnsName">Its full MagicDNS name, without the trailing dot, or null.</param>
 /// <param name="Address">Its Tailscale IPv4 address.</param>
 /// <param name="Os">The operating system Tailscale reports, such as "windows".</param>
@@ -18,6 +22,7 @@ namespace Floo.Core.Net;
 /// True for a subnet router: traffic it forwards from other machines arrives with its address,
 /// so a connection from it says nothing about which machine is really at the other end.
 /// </param>
+/// <param name="ComputerName">The name Windows (or the device's own system) gives it, when it reports one.</param>
 public sealed record TailnetDevice(
     string Name,
     string? DnsName,
@@ -27,7 +32,8 @@ public sealed record TailnetDevice(
     bool IsSelf,
     string Id = "",
     bool IsShared = false,
-    bool RoutesOthers = false)
+    bool RoutesOthers = false,
+    string? ComputerName = null)
 {
     public bool IsWindows => string.Equals(Os, "windows", StringComparison.OrdinalIgnoreCase);
 
@@ -37,9 +43,10 @@ public sealed record TailnetDevice(
     /// </summary>
     public bool IsNetworkPc => IsWindows && !IsShared && !RoutesOthers;
 
-    /// <summary>True when <paramref name="name"/> is this device's computer name or the first part of its MagicDNS name.</summary>
+    /// <summary>True when <paramref name="name"/> is what Floo calls it, its computer name, or the first part of its MagicDNS name.</summary>
     public bool IsCalled(string name) =>
         string.Equals(Name, name, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(ComputerName, name, StringComparison.OrdinalIgnoreCase) ||
         (DnsName is not null && string.Equals(DnsName.Split('.')[0], name, StringComparison.OrdinalIgnoreCase));
 }
 
@@ -196,12 +203,13 @@ public static class Tailnet
         }
 
         var dnsName = Text(element, "DNSName")?.TrimEnd('.');
-        var name = Text(element, "HostName");
-        if (string.IsNullOrWhiteSpace(name) || name.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        var computerName = Text(element, "HostName")?.Trim();
+        if (string.IsNullOrEmpty(computerName) || computerName.Equals("localhost", StringComparison.OrdinalIgnoreCase))
         {
-            name = string.IsNullOrEmpty(dnsName) ? address.ToString() : dnsName.Split('.')[0];
+            computerName = null;
         }
 
+        var name = FriendlyName(computerName, string.IsNullOrEmpty(dnsName) ? null : dnsName.Split('.')[0]) ?? address.ToString();
         var online = element.TryGetProperty("Online", out var onlineElement) && onlineElement.ValueKind == JsonValueKind.True;
         var shared = element.TryGetProperty("ShareeNode", out var sharee) && sharee.ValueKind == JsonValueKind.True;
         return new TailnetDevice(
@@ -213,7 +221,54 @@ public static class Tailnet
             isSelf,
             Text(element, "ID") ?? string.Empty,
             shared,
-            RoutesOthers(element, own));
+            RoutesOthers(element, own),
+            computerName is null ? null : Wire.DeviceNames.Clean(computerName));
+    }
+
+    /// <summary>
+    /// What to call a device. Tailscale names each machine after its computer name, made fit
+    /// for a web address ("Acuity_Server" becomes "acuity-server"), unless someone renames it in
+    /// Tailscale's admin console. A renamed machine is called by that name, with its hyphens
+    /// turned into spaces and each word capitalised: "gwelup-server" becomes "Gwelup Server".
+    /// One that was never renamed keeps its computer name as Windows has it, such as "MSI".
+    /// </summary>
+    /// <param name="computerName">The device's own name for itself, or null.</param>
+    /// <param name="machineName">The first part of its MagicDNS name: its machine name in Tailscale, or null.</param>
+    /// <returns>The name, or null when there is neither.</returns>
+    public static string? FriendlyName(string? computerName, string? machineName)
+    {
+        if (string.IsNullOrWhiteSpace(machineName))
+        {
+            return string.IsNullOrWhiteSpace(computerName) ? null : computerName;
+        }
+
+        if (computerName is not null && AsMachineName(computerName) == machineName.ToLowerInvariant())
+        {
+            return computerName;
+        }
+
+        return string.Join(' ', machineName
+            .Split('-', StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
+    }
+
+    /// <summary>A computer name as Tailscale makes it into a machine name: lower case, other characters as single hyphens.</summary>
+    private static string AsMachineName(string computerName)
+    {
+        var made = new StringBuilder(computerName.Length);
+        foreach (var c in computerName.ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(c))
+            {
+                made.Append(c);
+            }
+            else if (made.Length > 0 && made[^1] != '-')
+            {
+                made.Append('-');
+            }
+        }
+
+        return made.ToString().TrimEnd('-');
     }
 
     /// <summary>

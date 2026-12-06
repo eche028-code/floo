@@ -327,9 +327,9 @@ internal sealed partial class AddressBookForm : Form
 
         _thisPc.Text = _tailnet switch
         {
-            null => $"This PC: {DeviceNames.Local}  ·  Tailscale was not found, so Floo cannot tell which PCs are online.",
-            { Running: false } => $"This PC: {DeviceNames.Local}  ·  Tailscale is not connected. Start it to reach your other PCs.",
-            _ => $"This PC: {DeviceNames.Local}  ·  {view.Self?.Address.ToString() ?? "not found on Tailscale"}",
+            null => $"This PC: {ThisPcName}  ·  Tailscale was not found, so Floo cannot tell which PCs are online.",
+            { Running: false } => $"This PC: {ThisPcName}  ·  Tailscale is not connected. Start it to reach your other PCs.",
+            _ => $"This PC: {ThisPcName}  ·  {view.Self?.Address.ToString() ?? "not found on Tailscale"}",
         };
         _thisPc.ForeColor = _tailnet is { Running: true } ? Theme.Muted : Theme.WarnText;
 
@@ -797,7 +797,7 @@ internal sealed partial class AddressBookForm : Form
             // Read again now that the password is accepted: another window may have saved in between.
             access = await LocalAccess.GetAsync() ?? access;
             var networkPcs = (_tailnet?.Peers ?? []).Where(p => p.IsNetworkPc).ToList();
-            using var panel = new AdminPanelForm(access.Settings, password, networkPcs);
+            using var panel = new AdminPanelForm(ThisPcName, access.Settings, password, networkPcs);
             var saved = panel.ShowDialog(this) == DialogResult.OK;
             if (saved)
             {
@@ -911,6 +911,9 @@ internal sealed partial class AddressBookForm : Form
         _tips.SetToolTip(button, tip);
         return button;
     }
+
+    /// <summary>This PC's name as Tailscale has it, like every other name in the list; its computer name until Tailscale answers.</summary>
+    private string ThisPcName => _tailnet?.Self?.Name ?? DeviceNames.Local;
 
     private int Px(int logical) => LogicalToDeviceUnits(logical);
 }
