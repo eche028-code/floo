@@ -22,10 +22,19 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# Windows PowerShell 5.1 turns a native program's stderr into a terminating error under
+# "Stop", even when the program succeeds. Native programs are judged by exit code instead.
 function Invoke-Step([string]$What, [scriptblock]$Command) {
     Write-Host "== $What"
+    $ErrorActionPreference = "Continue"
     & $Command
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)." }
+}
+
+function Test-Release([string]$Tag) {
+    $ErrorActionPreference = "Continue"
+    & $gh release view $Tag --repo $Repository 2>&1 | Out-Null
+    return $LASTEXITCODE -eq 0
 }
 
 $gh = Join-Path $env:ProgramFiles "GitHub CLI\gh.exe"
@@ -58,8 +67,7 @@ $stamp = (Get-Item $installer).VersionInfo.ProductVersion
 $version = $stamp.Split("+")[0]
 if (-not $stamp.EndsWith($head)) { throw "The installer is stamped $stamp, not commit $head." }
 
-& $gh release view "v$version" --repo $Repository *> $null
-if ($LASTEXITCODE -eq 0) { throw "v$version is already released. Raise <Version> in Directory.Build.props, commit, push and run this again." }
+if (Test-Release "v$version") { throw "v$version is already released. Raise <Version> in Directory.Build.props, commit, push and run this again." }
 
 Invoke-Step "Signing Floo $version" {
     dotnet run --project tools/Floo.Release -c Release -- sign $installer --notes $Notes --out publish/floo-update.json
