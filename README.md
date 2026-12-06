@@ -22,15 +22,18 @@ for your Windows account only.
 | 3 Always on | Installer, Windows service, login screen, survives restart | Running as a service that another PC connects to; upgrading in place works; restart, login screen and uninstalling pending |
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.3 is released on GitHub; no PC has updated with the button yet |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.4 is released on GitHub; no PC has updated with the button yet |
 | 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; reconnect and tray status not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
 and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
-service again if it stays stopped. 0.6.3 opens the remote screen full screen.
+service again if it stays stopped. 0.6.3 opens the remote screen full screen. 0.6.4 lets each
+PC in the address book carry a caption of your own.
 
-0.6.3 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.3. Its 216 tests
-pass on the Windows 11 PC; no PC runs it yet. Both PCs run 0.6.2
+0.6.4 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.4. Its 226 tests
+pass on the Windows 11 PC; no PC runs it yet. The release key is now on two PCs, so either can
+make releases. The Windows 11 PC runs 0.6.3
+(https://github.com/eche028-code/floo/releases/tag/v0.6.3). Both PCs ran 0.6.2
 (https://github.com/eche028-code/floo/releases/tag/v0.6.2), whose tests pass on a Windows 10
 PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
 - The Windows 10 PC, asked from the Windows 11 PC's address book, answers that it already
