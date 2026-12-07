@@ -77,13 +77,14 @@ Still open:
 ## Install
 
 Run `FlooInstall.exe` on each PC. Windows asks for administrator rights, then the installer
-explains what it will do, asks which PC may connect, and waits for a yes. It:
+explains what it will do and waits for a yes. It does not ask which PCs may connect: that is
+set in Floo's admin panel. It:
 
 1. Copies the program to `C:\Program Files\Floo`. The service runs as SYSTEM, so its files
    must sit where only administrators can replace them.
 2. Adds a Windows service, "Floo Host", that starts with Windows and restarts itself if it fails.
-3. Adds one inbound firewall rule, "Floo host", for TCP port 38417, from the address you gave
-   or from the whole Tailscale range (100.64.0.0/10) if you gave none.
+3. Adds one inbound firewall rule, "Floo host", for TCP port 38417, from the whole Tailscale
+   range (100.64.0.0/10).
 4. Sets the Windows policy that lets a service press Ctrl+Alt+Del.
 5. Lists Floo under **Settings > Apps > Installed apps**, with an Uninstall button.
 6. Adds two Start Menu entries.
@@ -91,8 +92,11 @@ explains what it will do, asks which PC may connect, and waits for a yes. It:
 
 Running a newer `FlooInstall.exe` over an older install upgrades it in place.
 
-For scripts: `FlooInstall.exe --quiet --allow-from 100.x.x.x` asks nothing. `--view-only`,
-`--no-clipboard` and `--no-sas` (leave the Ctrl+Alt+Del policy alone) are also accepted.
+For scripts: `FlooInstall.exe --quiet` asks nothing. `--view-only`, `--no-clipboard` and
+`--no-sas` (leave the Ctrl+Alt+Del policy alone) are also accepted, and so is
+`--allow-from 100.x.x.x`, which limits the firewall rule to those addresses on top of what the
+admin panel allows. Running the installer again without it opens the rule to the whole
+Tailscale range again; the Update button leaves the rule as it is.
 
 ### After installing
 

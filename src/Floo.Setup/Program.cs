@@ -10,9 +10,10 @@ return Setup.Run(args);
 /// Program Files, and then hands over to the unpacked floo-host.exe, which registers the
 /// service, the firewall rule, the Installed apps entry and the Start Menu entries.
 ///
-/// Double-clicked, it explains what it will do, asks one question and waits for a yes.
-/// With --quiet it asks nothing, for running from a script. With --update, as Floo's own
-/// service runs it, it also keeps every setting of the copy it replaces.
+/// Double-clicked, it explains what it will do and waits for a yes. Which PCs may connect is
+/// not asked here: Floo's admin panel decides that. With --quiet it asks nothing, for running
+/// from a script. With --update, as Floo's own service runs it, it also keeps every setting of
+/// the copy it replaces.
 ///
 /// The new files are unpacked beside the old ones first and swapped in only once they are
 /// all there; if anything fails, the old files go back and the old service starts again.
@@ -95,11 +96,6 @@ internal static class Setup
 
             if (!quiet)
             {
-                if (options.AllowFrom is null)
-                {
-                    options = options with { AllowFrom = AskWhoMayConnect() };
-                }
-
                 Console.Write("Install now? [Y/n] ");
                 var answer = Console.ReadLine()?.Trim() ?? "n";
                 if (answer.Length > 0 && !answer.StartsWith('y') && !answer.StartsWith('Y'))
@@ -190,7 +186,7 @@ internal static class Setup
         Console.WriteLine($"  - copy the program to {target}");
         Console.WriteLine("  - add a Windows service, \"Floo Host\", that starts with Windows so this PC can be reached");
         Console.WriteLine("    even before anyone signs in, and installs Floo updates when you ask for them");
-        Console.WriteLine("  - add one firewall rule for incoming connections on TCP port 38417");
+        Console.WriteLine($"  - add one firewall rule for incoming connections on TCP port 38417, from {options.AllowFrom ?? "your Tailscale network"}");
         if (!options.NoSas)
         {
             Console.WriteLine("  - let that service press Ctrl+Alt+Del when you ask it to from another PC");
@@ -260,31 +256,6 @@ internal static class Setup
         return entries.Length > 0 && entries.All(entry => IPAddress.TryParse(entry.Split('/')[0], out _))
             ? string.Join(',', entries)
             : null;
-    }
-
-    private static string? AskWhoMayConnect()
-    {
-        Console.WriteLine("Which PCs will control this one? Type their Tailscale addresses (they start with 100.),");
-        Console.WriteLine("separated by commas, and the firewall will admit only those. Leave it empty to admit any device");
-        Console.WriteLine("on your Tailscale network; either way, Floo's admin panel decides which PCs get any further.");
-        while (true)
-        {
-            Console.Write("Address: ");
-            var answer = Console.ReadLine()?.Trim();
-            if (string.IsNullOrEmpty(answer))
-            {
-                Console.WriteLine();
-                return null;
-            }
-
-            if (CheckAddresses(answer) is { } addresses)
-            {
-                Console.WriteLine();
-                return addresses;
-            }
-
-            Console.WriteLine("That is not a list of IP addresses. Example: 100.101.102.103, 100.64.0.7");
-        }
     }
 
     private static string StopService()
