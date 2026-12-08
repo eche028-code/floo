@@ -213,7 +213,7 @@ internal sealed partial class AddressBookForm
                 ? new TaskDialogExpander(release.Notes) { CollapsedButtonText = "What's new", ExpandedButtonText = "What's new" }
                 : null,
         };
-        if (TaskDialog.ShowDialog(this, page) != update)
+        if (AskWith(page) != update)
         {
             return;
         }
@@ -262,7 +262,7 @@ internal sealed partial class AddressBookForm
             Buttons = { carryOn, TaskDialogButton.Cancel },
             DefaultButton = carryOn,
         };
-        return TaskDialog.ShowDialog(this, page) == carryOn;
+        return AskWith(page) == carryOn;
     }
 
     /// <summary>"Update Floo on ..." in a PC's menu, and the offer after a version mismatch.</summary>
@@ -331,7 +331,7 @@ internal sealed partial class AddressBookForm
             Buttons = { anyway, TaskDialogButton.Cancel },
             DefaultButton = TaskDialogButton.Cancel,
         };
-        return TaskDialog.ShowDialog(this, page) == anyway;
+        return AskWith(page) == anyway;
     }
 
     /// <summary>
@@ -343,7 +343,7 @@ internal sealed partial class AddressBookForm
     {
         if (_connection is not null)
         {
-            _closeWhenDisconnected = false;
+            _exiting = false;
             await DisconnectAsync();
             if (_connection is not null)
             {
@@ -428,7 +428,7 @@ internal sealed partial class AddressBookForm
     private void RestartForNewVersion()
     {
         RestartAfterUpdateFrom = AppInfo.Version;
-        _closeWhenDisconnected = true;
+        _exiting = true;
         Close();
     }
 

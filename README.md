@@ -23,7 +23,7 @@ for your Windows account only.
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
 | Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.5 is released on GitHub; the Windows 11 PC updated itself to 0.6.4 with the button. Updating another PC from the address book is untried |
-| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; reconnect and tray status not started |
+| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; closing to a tray icon built, not yet released; reconnect and showing status on the icon not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
 and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
@@ -159,6 +159,14 @@ uninstaller says where they are if you want them gone too.
 
 Floo.exe opens one window per signed-in user; opening Floo again brings it to the front.
 
+- **Closing the window keeps Floo running** as an icon in the notification area, at the right
+  end of the taskbar; a notice says so the first time. Click the icon, or open Floo again, to
+  bring the window back. Windows may keep the icon behind the **^** arrow there; drag it out to
+  keep it in sight. A connection to another PC carries on, and if it drops, the window comes
+  back to say why. While the window is away Floo does not look for which PCs are online.
+- **Exit**, in the icon's right-click menu, closes Floo for good, asking first if a connection
+  is open. Other PCs can connect to this one either way: that is the service's work, not this
+  window's.
 - **Your PCs on Tailscale** are your other Windows PCs that this PC's admin panel lets it
   connect to, online ones first. Online status comes from this PC's own Tailscale program.
   A solid green dot means online with Floo answering, a hollow one online but Floo not (yet)
@@ -209,7 +217,7 @@ stay as they were. `floo-host reset-password` does the same from a command windo
 Floo updates from the releases published at https://github.com/eche028-code/floo/releases.
 It installs one only when someone presses Update.
 
-- **Checking.** Floo's window checks when it opens and every 6 hours while it is open;
+- **Checking.** Floo checks when it starts and every 6 hours while it runs, its window open or not;
   **Check for updates**, next to the version under the title, checks now. A check fetches one
   small file, `floo-update.json`, from the newest release. It sends nothing about this PC.
 - **Update.** When a newer version is out, a strip at the top of the window says so, with
@@ -236,7 +244,8 @@ It installs one only when someone presses Update.
   fails, it puts the old files back and starts the old version again, so a failed update does
   not leave the PC unreachable. The admin panel's settings and password, the firewall rule,
   the service's settings and the Ctrl+Alt+Del policy are left as they were. Files that an open Floo window still uses go
-  at the next restart.
+  at the next restart. A Floo in the notification area meanwhile is still the old version; it
+  changes to the new one when you open it.
 - **The log.** Each update is logged to
   `C:\Windows\System32\config\systemprofile\AppData\Local\Floo\host\updates\install.log`. If
   an update fails, Floo's window shows that log's last result.
@@ -426,7 +435,8 @@ release signed with the old key, then sign with the new one.
   (`AccessServer.cs`) and the doctor.
 - `src/Floo.Remote` the window that shows another PC's screen, its decoding, keyboard and mouse
   capture, and `RemoteConnection`, which opens a session.
-- `src/Floo.App` `Floo.exe`: the address book, the admin panel and its password window.
+- `src/Floo.App` `Floo.exe`: the address book, its icon in the notification area, the admin
+  panel and its password window.
 - `src/Floo.Setup` `FlooInstall.exe`: carries the other programs, unpacks them, and swaps
   them in place of an older version (`FileSwap.cs`).
 - `tools/Floo.Release` the release key and signing; `tools/release.ps1` publishes a release.

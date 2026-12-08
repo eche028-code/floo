@@ -378,12 +378,14 @@ internal static class Installer
     }
 
     /// <summary>
-    /// Closes any open address book from this install, so its program file can be deleted.
-    /// A window that does not close when asked (it asks before ending a session) is ended.
+    /// Closes any open address book from this install, so its program file can be deleted. It may
+    /// be in the notification area, with no window to close, so it is asked to exit by signal.
+    /// One that does not exit when asked is ended.
     /// </summary>
     private static string CloseOpenWindows()
     {
         var closed = 0;
+        using var self = Process.GetCurrentProcess();
         foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppProgram)))
         {
             using (process)
@@ -395,7 +397,12 @@ internal static class Installer
                         continue;
                     }
 
-                    process.CloseMainWindow();
+                    // The signal only reaches this Windows session, and versions before it came in do not listen.
+                    if (process.SessionId != self.SessionId || !AddressBookSignals.AskToExit())
+                    {
+                        process.CloseMainWindow();
+                    }
+
                     if (!process.WaitForExit(3000))
                     {
                         process.Kill();

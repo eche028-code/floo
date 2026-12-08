@@ -55,7 +55,6 @@ internal sealed partial class AddressBookForm : Form
     private ViewerForm? _window;
     private string? _connectedKey;
     private TaskCompletionSource? _windowClosed;
-    private bool _closeWhenDisconnected;
 
     public AddressBookForm(Func<CancellationToken, Task<TailnetSnapshot?>> readTailnet)
     {
@@ -145,6 +144,7 @@ internal sealed partial class AddressBookForm : Form
         footer.Controls.Add(admin);
 
         BuildUpdateStrip();
+        BuildTrayIcon();
 
         // Docked in reverse order of adding: footer, header, updates, banner, then the list fills the rest.
         Controls.Add(_list);
@@ -157,21 +157,10 @@ internal sealed partial class AddressBookForm : Form
         _updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync(asked: false);
     }
 
-    /// <summary>Brings this window to the front, for when Floo is started a second time.</summary>
-    public void BringForward()
-    {
-        if (WindowState == FormWindowState.Minimized)
-        {
-            WindowState = FormWindowState.Normal;
-        }
-
-        Show();
-        Activate();
-    }
-
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        _tray.Visible = true;
         _refreshTimer.Start();
         await RefreshAsync();
         ShowUpdatedNote();
@@ -202,26 +191,32 @@ internal sealed partial class AddressBookForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (_connection is not null && !_closeWhenDisconnected)
+        // The X, Alt+F4 and the taskbar's Close. Windows shutting down, and another program
+        // asking Floo to close, come with other reasons and do close it.
+        if (e.CloseReason == CloseReason.UserClosing && !_exiting)
         {
             e.Cancel = true;
-            if (e.CloseReason == CloseReason.UserClosing &&
-                !Ask(
-                    $"Disconnect from {_connection.Session.HostName}?",
-                    $"Closing Floo also closes the connection to {_connection.Session.HostName}.",
-                    "Disconnect and close"))
-            {
-                return;
-            }
+            HideToTray();
+            return;
+        }
 
-            _closeWhenDisconnected = true;
-            _ = DisconnectAsync();
+        // When Windows shuts down, waiting for the session to end first would hold that up.
+        if (_connection is not null && !_exiting && e.CloseReason != CloseReason.WindowsShutDown)
+        {
+            e.Cancel = true;
+            ExitNow();
             return;
         }
 
         _connecting?.Cancel();
-        _refreshTimer.Stop();
         base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _refreshTimer.Stop();
+        _tray.Visible = false;
+        base.OnFormClosed(e);
     }
 
     protected override void Dispose(bool disposing)
@@ -232,6 +227,7 @@ internal sealed partial class AddressBookForm : Form
             _updateTimer.Dispose();
             _http.Dispose();
             _tips.Dispose();
+            DisposeTrayIcon();
             _sessionLock?.Dispose();
         }
 
@@ -607,7 +603,7 @@ internal sealed partial class AddressBookForm : Form
                 {
                     var connection = await RemoteConnection.OpenAsync(
                         host, new RemoteOptions { ViewOnly = viewOnly, TakeOver = takeOver }, cancel.Token);
-                    if (IsDisposed || _closeWhenDisconnected)
+                    if (IsDisposed || _exiting)
                     {
                         await connection.DisposeAsync();
                         return;
@@ -723,7 +719,7 @@ internal sealed partial class AddressBookForm : Form
         _sessionLock = null;
         _windowClosed?.TrySetResult();
 
-        if (_closeWhenDisconnected)
+        if (_exiting)
         {
             Close();
             return;
@@ -781,7 +777,7 @@ internal sealed partial class AddressBookForm : Form
             Buttons = { takeOver, TaskDialogButton.Cancel },
             DefaultButton = TaskDialogButton.Cancel,
         };
-        return TaskDialog.ShowDialog(this, page) == takeOver;
+        return AskWith(page) == takeOver;
     }
 
     // ----- The admin panel -----
@@ -795,7 +791,7 @@ internal sealed partial class AddressBookForm : Form
         while (true)
         {
             var access = await LocalAccess.GetAsync();
-            if (IsDisposed)
+            if (IsDisposed || !Visible)
             {
                 return;
             }
@@ -931,7 +927,18 @@ internal sealed partial class AddressBookForm : Form
             Buttons = { yesButton, TaskDialogButton.Cancel },
             DefaultButton = yesButton,
         };
-        return TaskDialog.ShowDialog(this, page) == yesButton;
+        return AskWith(page) == yesButton;
+    }
+
+    /// <summary>Shows a question over this window, bringing it back first if it was put away meanwhile.</summary>
+    private TaskDialogButton AskWith(TaskDialogPage page)
+    {
+        if (!Visible)
+        {
+            BringForward();
+        }
+
+        return TaskDialog.ShowDialog(this, page);
     }
 
     private Button FooterButton(string text, string tip)
