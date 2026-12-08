@@ -53,7 +53,7 @@ internal sealed unsafe partial class KeyboardHook : IDisposable
             // Forwarding those would send them round in a circle.
             if ((info->Flags & FlagInjected) == 0)
             {
-                var key = new KeyEvent(
+                var key = KeyEvent.FromHook(
                     (ushort)info->ScanCode,
                     (info->Flags & FlagExtended) != 0,
                     (info->Flags & FlagUp) != 0,

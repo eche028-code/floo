@@ -83,9 +83,28 @@ public readonly record struct MouseWheel(short Delta, bool Horizontal, ushort X,
 /// <param name="ScanCode">Hardware scan code, without the E0 prefix.</param>
 /// <param name="Extended">True for keys that carry the E0 prefix: arrows, right Ctrl and Alt, the Windows keys.</param>
 /// <param name="Released">True for key up.</param>
-/// <param name="VirtualKey">Windows virtual-key code, used only when the scan code is zero.</param>
+/// <param name="VirtualKey">Windows virtual-key code, which the host types by only when the scan code is zero.</param>
 public readonly record struct KeyEvent(ushort ScanCode, bool Extended, bool Released, ushort VirtualKey)
 {
+    private const ushort VkPause = 0x13;
+    private const ushort VkNumLock = 0x90;
+    private const ushort VkRightShift = 0xA1;
+
+    /// <summary>
+    /// Makes a key event from what a Windows keyboard hook reports. The hook's "extended" flag
+    /// is not always the E0 prefix: Windows also sets it for right Shift and Num Lock, which
+    /// have none. Typed on the host with the prefix, those two are no key at all, so right
+    /// Shift+/ would make "/" instead of "?".
+    /// </summary>
+    public static KeyEvent FromHook(ushort scanCode, bool extended, bool released, ushort virtualKey) => virtualKey switch
+    {
+        VkRightShift or VkNumLock => new KeyEvent(scanCode, Extended: false, released, virtualKey),
+
+        // Pause shares Num Lock's scan code, so only its virtual key tells the host which it is.
+        VkPause => new KeyEvent(0, Extended: false, released, virtualKey),
+        _ => new KeyEvent(scanCode, extended, released, virtualKey),
+    };
+
     public byte[] Encode() => new WireWriter()
         .WriteUInt16(ScanCode).WriteBool(Extended).WriteBool(Released).WriteUInt16(VirtualKey).ToArray();
 

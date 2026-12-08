@@ -57,6 +57,25 @@ public class VideoAndInputTests
         Assert.Equal(key, KeyEvent.Decode(key.Encode()));
     }
 
+    [Theory]
+    [InlineData(0x36, true, 0xA1, 0x36, false)] // right Shift: flagged extended, but has no E0 prefix
+    [InlineData(0x2A, false, 0xA0, 0x2A, false)] // left Shift
+    [InlineData(0x45, true, 0x90, 0x45, false)] // Num Lock: flagged extended, but has no E0 prefix
+    [InlineData(0x45, false, 0x13, 0, false)] // Pause: shares Num Lock's scan code, so goes by virtual key
+    [InlineData(0x1D, true, 0xA3, 0x1D, true)] // right Ctrl
+    [InlineData(0x35, true, 0x6F, 0x35, true)] // the number pad's /
+    [InlineData(0x35, false, 0xBF, 0x35, false)] // the / and ? key
+    public void KeyEvent_FromHook_IsTheKeyTheHostMustType(
+        ushort scanCode, bool extended, ushort virtualKey, ushort sentScanCode, bool sentExtended)
+    {
+        foreach (var released in new[] { false, true })
+        {
+            Assert.Equal(
+                new KeyEvent(sentScanCode, sentExtended, released, virtualKey),
+                KeyEvent.FromHook(scanCode, extended, released, virtualKey));
+        }
+    }
+
     [Fact]
     public void InputMessages_RejectValuesOutsideTheProtocol()
     {
