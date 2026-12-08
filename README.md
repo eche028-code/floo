@@ -36,7 +36,8 @@ screen.
 
 0.6.8 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.8. Its 237 tests
 pass on the Windows 11 PC, which now runs it, and the tab works when connected from there to
-another PC. Right Shift, Num Lock and Pause, from 0.6.7, are not yet confirmed between two PCs.
+another PC. So does right Shift, fixed in 0.6.7; Num Lock and Pause, fixed with it, are not yet
+confirmed between two PCs.
 The release key is now on two PCs, so either can make releases. Both PCs ran 0.6.2
 (https://github.com/eche028-code/floo/releases/tag/v0.6.2), whose tests pass on a Windows 10
 PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
