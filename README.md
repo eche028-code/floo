@@ -23,7 +23,7 @@ for your Windows account only.
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
 | Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.8 is released on GitHub; the Windows 11 PC updated itself to 0.6.4 with the button. Updating another PC from the address book is untried |
-| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; closing to a tray icon released in 0.6.6, not yet tried while connected to a real second PC; reconnect and showing status on the icon not started |
+| 4 Polish | Full screen, reconnect, tray status | Full screen works between two PCs, with the tab that 0.6.8 keeps at the top of the screen; closing to a tray icon released in 0.6.6, not yet tried while connected to a real second PC; reconnect and showing status on the icon not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
 and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
@@ -35,9 +35,8 @@ nothing there. 0.6.8 keeps a small tab with the PC's name at the top of the scre
 screen.
 
 0.6.8 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.8. Its 237 tests
-pass on the Windows 11 PC; it has not been installed on a PC yet, so the tab is untried between
-two PCs. That PC runs 0.6.7
-(https://github.com/eche028-code/floo/releases/tag/v0.6.7).
+pass on the Windows 11 PC, which now runs it, and the tab works when connected from there to
+another PC. Right Shift, Num Lock and Pause, from 0.6.7, are not yet confirmed between two PCs.
 The release key is now on two PCs, so either can make releases. Both PCs ran 0.6.2
 (https://github.com/eche028-code/floo/releases/tag/v0.6.2), whose tests pass on a Windows 10
 PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
