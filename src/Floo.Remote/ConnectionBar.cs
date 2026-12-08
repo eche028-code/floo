@@ -6,8 +6,9 @@ namespace Floo.Remote;
 
 /// <summary>
 /// The strip at the top of the screen while the viewer is full screen: which PC it is, how
-/// the picture is doing, and buttons to get back out. It shows for a few seconds when full
-/// screen starts, then whenever the pointer rests on the top edge of the screen below it.
+/// the picture is doing, and buttons to get back out. It is open for a few seconds when full
+/// screen starts, then shrinks to a small tab that stays, so it is always clear that this is
+/// another PC's screen. Pointing at the tab or the top edge of the screen beside it opens it again.
 /// Clicking it never takes the keyboard away from the viewer.
 /// </summary>
 internal sealed partial class ConnectionBar : Form
@@ -17,9 +18,12 @@ internal sealed partial class ConnectionBar : Form
     private const uint GaRoot = 2;
     private const int WmMouseActivate = 0x0021;
     private const int MaNoActivate = 3;
-    private const int TicksToShow = 2; // pointer on the top edge this many ticks (of 100 ms) in a row
-    private const int TicksToHide = 8; // pointer away from the bar this many ticks in a row
+    private const int TicksToOpen = 2; // pointer on the tab or the top edge this many ticks (of 100 ms) in a row
+    private const int TicksToClose = 8; // pointer away from the bar this many ticks in a row
     private static readonly TimeSpan PeekTime = TimeSpan.FromSeconds(3);
+
+    // A click meant for the tab can land just after it opened, on whichever button is now under the pointer.
+    private static readonly TimeSpan ClickGuard = TimeSpan.FromMilliseconds(500);
 
     private static readonly Color Back = Color.FromArgb(32, 32, 32);
     private static readonly Color Edge = Color.FromArgb(70, 70, 70);
@@ -28,6 +32,7 @@ internal sealed partial class ConnectionBar : Form
 
     private readonly Form _viewer;
     private readonly string _title;
+    private readonly string _tabText;
     private readonly List<BarButton> _buttons = [];
     private readonly ToolTip _tips = new() { ShowAlways = true };
     private readonly WinFormsTimer _timer = new() { Interval = 100 };
@@ -35,15 +40,19 @@ internal sealed partial class ConnectionBar : Form
     private Font? _statusFont;
     private int _laidOutDpi;
     private Rectangle _textArea;
+    private int _tabWidth;
+    private bool _open; // the whole bar, not just the tab
+    private long _openedAt;
     private string _status = string.Empty;
     private long _peekUntil;
-    private int _ticksAtTop;
+    private int _ticksOver;
     private int _ticksAway;
 
     public ConnectionBar(Form viewer, string title)
     {
         _viewer = viewer;
         _title = title;
+        _tabText = $"{title} - full screen";
         Owner = viewer; // stays above the viewer, and is minimised and closed with it
         Text = title;
         FormBorderStyle = FormBorderStyle.None;
@@ -70,8 +79,14 @@ internal sealed partial class ConnectionBar : Form
     /// <summary>Adds a button, left to right in the order added.</summary>
     public void AddButton(string text, string tip, Action click, bool warning = false)
     {
-        var button = new BarButton(text, warning) { AccessibleName = text };
-        button.Click += (_, _) => click();
+        var button = new BarButton(text, warning) { AccessibleName = text, Visible = _open };
+        button.Click += (_, _) =>
+        {
+            if (Stopwatch.GetElapsedTime(_openedAt) >= ClickGuard)
+            {
+                click();
+            }
+        };
         _tips.SetToolTip(button, tip);
         _buttons.Add(button);
         Controls.Add(button);
@@ -88,11 +103,11 @@ internal sealed partial class ConnectionBar : Form
         }
     }
 
-    /// <summary>Starts watching the top edge of the screen, and shows the bar for a few seconds so it can be found.</summary>
+    /// <summary>Shows the bar for a few seconds so it can be found, then the tab, until <see cref="Stop"/>.</summary>
     public void Start()
     {
         _peekUntil = Stopwatch.GetTimestamp() + (long)(PeekTime.TotalSeconds * Stopwatch.Frequency);
-        _ticksAtTop = 0;
+        _ticksOver = 0;
         _ticksAway = 0;
         _timer.Start(); // the first tick shows it, once the viewer is on screen and full size
     }
@@ -101,6 +116,7 @@ internal sealed partial class ConnectionBar : Form
     {
         _timer.Stop();
         Hide();
+        SetOpen(false);
     }
 
     protected override void WndProc(ref Message m)
@@ -109,6 +125,17 @@ internal sealed partial class ConnectionBar : Form
         {
             base.WndProc(ref m);
         }
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        if (!_open && e.Button == MouseButtons.Left)
+        {
+            SetOpen(true);
+            PutInPlace();
+        }
+
+        base.OnMouseClick(e);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -136,6 +163,13 @@ internal sealed partial class ConnectionBar : Form
 
         const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.EndEllipsis |
                                       TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        if (!_open)
+        {
+            TextRenderer.DrawText(g, _tabText, _statusFont, new Rectangle(Px(6), 0, Width - Px(12), Height - 1), Fore,
+                (flags & ~TextFormatFlags.Left) | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+
         var half = _textArea.Height / 2;
         TextRenderer.DrawText(g, _title, _titleFont,
             new Rectangle(_textArea.X, _textArea.Y, _textArea.Width, half), Fore, flags | TextFormatFlags.Bottom);
@@ -161,52 +195,102 @@ internal sealed partial class ConnectionBar : Form
         if (!_viewer.Visible || _viewer.WindowState == FormWindowState.Minimized || !_viewer.IsHandleCreated)
         {
             Hide();
-            _ticksAtTop = 0;
+            SetOpen(false);
             return;
         }
 
-        var screen = Screen.FromHandle(_viewer.Handle).Bounds;
         var pointer = Cursor.Position;
         var peeking = Stopwatch.GetTimestamp() < _peekUntil;
+        if (_open)
+        {
+            var margin = Px(12);
+            var near = Rectangle.Inflate(Bounds, margin, margin).Contains(pointer);
+            _ticksAway = near || peeking ? 0 : _ticksAway + 1;
+            if (_ticksAway >= TicksToClose)
+            {
+                SetOpen(false);
+            }
+        }
+        else
+        {
+            // Not while a button is held: that is something being dragged on the remote screen.
+            _ticksOver = MouseButtons == MouseButtons.None && IsOverTab(pointer) ? _ticksOver + 1 : 0;
+            if (peeking || _ticksOver >= TicksToOpen)
+            {
+                SetOpen(true);
+            }
+        }
+
+        PutInPlace();
+    }
+
+    /// <summary>True if the pointer is on the tab, or on the top edge of the screen where the open bar would be.</summary>
+    private bool IsOverTab(Point pointer)
+    {
+        var screen = Screen.FromHandle(_viewer.Handle).Bounds;
+        var bar = Place(screen, open: true);
+        var onEdge = pointer.Y >= screen.Top && pointer.Y <= screen.Top + 1 && pointer.X >= bar.Left && pointer.X < bar.Right;
+        if (!onEdge && !Place(screen, open: false).Contains(pointer))
+        {
+            return false;
+        }
+
+        // Another window may be in front of both.
+        var window = RootWindowAt(pointer);
+        return window == _viewer.Handle || (IsHandleCreated && window == Handle);
+    }
+
+    private void SetOpen(bool open)
+    {
+        _ticksOver = 0;
+        _ticksAway = 0;
+        if (_open == open)
+        {
+            return;
+        }
+
+        _open = open;
+        if (open)
+        {
+            _openedAt = Stopwatch.GetTimestamp();
+        }
+
+        foreach (var button in _buttons)
+        {
+            button.Visible = open;
+        }
+
+        Invalidate();
+    }
+
+    /// <summary>Shows the bar or the tab where it belongs, also after the screen's size or scale has changed.</summary>
+    private void PutInPlace()
+    {
+        var place = Place(Screen.FromHandle(_viewer.Handle).Bounds, _open);
+        if (Bounds != place)
+        {
+            Bounds = place;
+            Invalidate();
+        }
 
         if (!Visible)
         {
-            var place = Place(screen);
-            var atTop = pointer.Y <= screen.Top + 1 && pointer.X >= place.Left && pointer.X < place.Right &&
-                        screen.Contains(pointer) && RootWindowAt(pointer) == _viewer.Handle;
-            _ticksAtTop = atTop ? _ticksAtTop + 1 : 0;
-            if (peeking || _ticksAtTop >= TicksToShow)
-            {
-                Bounds = place;
-                _ticksAway = 0;
-                Show();
-                Bounds = place; // in case moving to a monitor with another scale resized it
-            }
-
-            return;
-        }
-
-        var margin = Px(12);
-        var near = Rectangle.Inflate(Bounds, margin, margin).Contains(pointer);
-        _ticksAway = near || peeking ? 0 : _ticksAway + 1;
-        if (_ticksAway >= TicksToHide)
-        {
-            Hide();
-            _ticksAtTop = 0;
+            Show();
+            Bounds = place; // in case moving to a monitor with another scale resized it
         }
     }
 
-    /// <summary>Lays the bar out for the viewer's monitor and returns where it goes: top centre.</summary>
-    private Rectangle Place(Rectangle screen)
+    /// <summary>Lays the bar out for the viewer's monitor and returns where it, or the tab, goes: top centre.</summary>
+    private Rectangle Place(Rectangle screen, bool open)
     {
         if (_laidOutDpi != _viewer.DeviceDpi)
         {
             LayOut(_viewer.DeviceDpi);
         }
 
-        var width = _buttons.Count > 0 ? _buttons[^1].Right + Px(4) : _textArea.Right + Px(12);
-        var height = Px(40);
-        return new Rectangle(screen.Left + (screen.Width - width) / 2, screen.Top, width, height);
+        var barWidth = _buttons.Count > 0 ? _buttons[^1].Right + Px(4) : _textArea.Right + Px(12);
+        var width = open ? barWidth : _tabWidth;
+        return new Rectangle(screen.Left + (screen.Width - width) / 2, screen.Top, width, Px(open ? 40 : 18));
     }
 
     private void LayOut(int dpi)
@@ -225,6 +309,7 @@ internal sealed partial class ConnectionBar : Form
             TextRenderer.MeasureText("60 fps, 99.9 Mbit/s, ping 999 ms, view only", _statusFont).Width);
         textWidth = Math.Min(textWidth, Px(320));
         _textArea = new Rectangle(Px(14), Px(3), textWidth, height - Px(6));
+        _tabWidth = Math.Min(TextRenderer.MeasureText(_tabText, _statusFont).Width + Px(16), Px(260));
 
         var x = _textArea.Right + Px(12);
         foreach (var button in _buttons)

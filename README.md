@@ -131,10 +131,11 @@ purpose, set its service to Disabled in Services.
 ### While connected
 
 - The remote screen opens full screen, on the monitor the pointer is on, covering the taskbar.
-  A bar at the top of the screen shows for a few seconds, then again whenever the pointer
-  rests on the top edge below it. It has the PC's name, the frame rate and ping, and
-  **Ctrl+Alt+Del**, **Minimise**, **Exit full screen** and **Disconnect**. Clicking it leaves
-  the keyboard with the remote PC.
+  A bar at the top of the screen shows for a few seconds, then shrinks to a small tab with the
+  PC's name that stays there for as long as the screen is full screen. Point at the tab, or at
+  the top edge beside it, to open the bar again. It has the PC's name, the frame rate and ping,
+  and **Ctrl+Alt+Del**, **Minimise**, **Exit full screen** and **Disconnect**. Clicking it
+  leaves the keyboard with the remote PC.
 - **Ctrl+Alt+Break** (Ctrl+Alt+Pause) switches between full screen and a window, as in
   Windows Remote Desktop. In a window it is also in the window's menu (right-click the title
   bar). A window opens at the remote screen's size, or as large as fits.
