@@ -22,19 +22,18 @@ for your Windows account only.
 | 3 Always on | Installer, Windows service, login screen, survives restart | Running as a service that another PC connects to; upgrading in place works; restart, login screen and uninstalling pending |
 | Address book | Floo's window: your PCs on Tailscale, online or not, Floo or not, connect; one connection at a time | Connects between two PCs, both ways |
 | Admin panel | Password-protected: who may connect in, where this PC may connect to, updates, password. Replaces pairing | Its default, all your PCs, admits a real second PC; limiting who may connect is untried between two PCs |
-| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.5 is released on GitHub; the Windows 11 PC updated itself to 0.6.4 with the button. Updating another PC from the address book is untried |
-| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; closing to a tray icon built, not yet released; reconnect and showing status on the icon not started |
+| Updates | One-click update from signed GitHub releases, for this PC and your other PCs | 0.6.6 is released on GitHub; the Windows 11 PC updated itself to 0.6.4 with the button. Updating another PC from the address book is untried |
+| 4 Polish | Full screen, reconnect, tray status | Full screen built, not yet tried between two PCs; closing to a tray icon released in 0.6.6, not yet tried while connected to a real second PC; reconnect and showing status on the icon not started |
 
 The two-PC test was made with 0.6.0, from the address book. 0.6.1 adds Tailscale machine names
 and drops the `floo-viewer` command-line program. 0.6.2 has Floo's service start Tailscale's
 service again if it stays stopped. 0.6.3 opens the remote screen full screen. 0.6.4 lets each
 PC in the address book carry a caption of your own. 0.6.5's installer no longer asks which PCs
-may connect.
+may connect. 0.6.6 keeps Floo running as a tray icon when its window is closed.
 
-0.6.5 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.5. Its 226 tests
-pass on the Windows 11 PC; it has not been installed on a PC yet. That PC runs 0.6.4
-(https://github.com/eche028-code/floo/releases/tag/v0.6.4), to which it updated itself from
-0.6.3 with the Update button.
+0.6.6 is released: https://github.com/eche028-code/floo/releases/tag/v0.6.6. Its 230 tests
+pass on the Windows 11 PC; it has not been installed on a PC yet. That PC runs 0.6.5
+(https://github.com/eche028-code/floo/releases/tag/v0.6.5).
 The release key is now on two PCs, so either can make releases. Both PCs ran 0.6.2
 (https://github.com/eche028-code/floo/releases/tag/v0.6.2), whose tests pass on a Windows 10
 PC and on a Windows 11 PC. Neither 0.6.0 nor 0.6.1 was published.
@@ -63,7 +62,7 @@ Still open:
 - **A PC on 0.5.0 cannot reach or be reached from a newer one.** 0.5.0 insisted on TLS 1.3,
   which Windows 10 does not have, and it admits only PCs paired with it, while pairing is gone
   from 0.6 on. So a newer Floo cannot connect to a PC on 0.5.0, nor ask it to update. Update
-  that PC from its own Floo window, which should offer 0.6.5, or run 0.6.5's `FlooInstall.exe`
+  that PC from its own Floo window, which should offer 0.6.6, or run 0.6.6's `FlooInstall.exe`
   on it. A Windows 11 PC on 0.5.0 that was paired with a Windows 11 PC can still connect
   to it once that PC has the new Floo, if its admin panel allows.
 - **Floo before 0.5 cannot update itself.** Each PC with 0.4 or older needs the newest
