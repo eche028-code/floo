@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.6.7</Version>
+    <Version>0.6.8</Version>
     <Product>Floo</Product>
     <Company>Floo</Company>
   </PropertyGroup>
